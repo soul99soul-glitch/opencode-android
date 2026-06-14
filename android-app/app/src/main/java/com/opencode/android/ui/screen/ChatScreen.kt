@@ -84,8 +84,10 @@ import com.opencode.android.data.model.*
 import com.opencode.android.data.repository.PreferencesRepository
 import com.opencode.android.runtime.RuntimeCompanionClient
 import com.opencode.android.ui.component.*
+import com.opencode.android.ui.screen.chat.ChatDisplayPart
 import com.opencode.android.ui.screen.chat.ChatStateHolder
 import com.opencode.android.ui.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.first
@@ -93,6 +95,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -159,6 +163,35 @@ internal fun resolveModelForSend(
 
 internal fun hasDanglingEmptyAssistant(messages: List<Message>): Boolean =
     messages.any { it.info.role == "assistant" && it.parts.isEmpty() }
+
+internal fun shouldAbortBeforeNextPrompt(messages: List<Message>): Boolean {
+    val latestAssistant = messages.lastOrNull { it.info.role == "assistant" } ?: return false
+    if (latestAssistant.parts.isEmpty()) return true
+
+    val completeToolStates = setOf("completed", "done", "failed", "error", "cancelled", "canceled")
+    val hasRunningTool = latestAssistant.parts.any { part ->
+        if (part.type != "tool" && part.type != "tool-invocation" && part.type != "tool-result") return@any false
+        if (part.tool?.lowercase() in setOf("question", "ask", "input", "choice", "select", "confirm")) return@any false
+        val status = part.state?.status?.lowercase()
+        status == null || status !in completeToolStates
+    }
+    if (hasRunningTool) return true
+
+    val hasFinalText = latestAssistant.parts.any { it.type == "text" && !it.text.isNullOrBlank() }
+    val hasOnlyNonFinalOutput = latestAssistant.parts.any { part ->
+        when (part.type) {
+            "reasoning" -> !part.text.isNullOrBlank()
+            "tool", "tool-invocation", "tool-result" ->
+                part.tool?.lowercase() !in setOf("question", "ask", "input", "choice", "select", "confirm")
+            else -> false
+        }
+    }
+    return !hasFinalText && hasOnlyNonFinalOutput
+}
+
+private fun ChatDisplayPart.isQuestionLike(): Boolean =
+    type in setOf("question", "ask", "input", "choice") ||
+        tool?.lowercase() in setOf("question", "ask", "input", "choice", "select", "confirm")
 
 internal fun JsonObject.stringField(name: String): String? =
     runCatching { get(name)?.jsonPrimitive?.content }.getOrNull()
@@ -311,6 +344,7 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
     var showModelPicker by remember { mutableStateOf(false) }
     var expandedProviderId by remember { mutableStateOf<String?>(null) }
     var selectedModel by remember { mutableStateOf<ModelRef?>(null) }
+    var pendingQuestion by remember { mutableStateOf<QuestionPrompt?>(null) }
     val listState = rememberLazyListState()
     var lastAgentActivityAt by remember(sessionId) { mutableLongStateOf(System.currentTimeMillis()) }
     var statusClock by remember(sessionId) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -507,13 +541,87 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
         resetStreamBuffers()
     }
 
+    fun sendQuestionAnswer(answer: String) {
+        val trimmed = answer.trim()
+        if (trimmed.isBlank()) return
+        pendingQuestion = null
+        isSending = true
+        markAgentActivity()
+        resetStreamBuffers()
+
+        val sendAgent = selectedAgent ?: "orchestrator"
+        val parts = listOf(PromptPart(type = "text", text = trimmed))
+        chatState.onLocalSend(
+            now = System.currentTimeMillis(),
+            bubbleText = trimmed,
+            sendText = trimmed,
+            displayAgent = null,
+            sendAgent = sendAgent,
+            userParts = listOf(MessagePart(type = "text", text = trimmed)),
+        )
+
+        scope.launch {
+            suspend fun sendOnce(): Result<PromptSendResult> {
+                val endpoint = prefs.activeEndpoint.first()
+                val api = OpenCodeApi(endpoint)
+                return try {
+                    api.sendPrompt(
+                        sessionId = sessionId,
+                        parts = parts,
+                        agent = sendAgent,
+                        model = modelForSend(endpoint),
+                        allowAsyncLocalClose = endpoint.mode == ConnectionMode.LOCAL_BUNDLED,
+                    )
+                } finally {
+                    api.close()
+                }
+            }
+
+            var result = sendOnce()
+            if (result.isFailure && restartLocalRuntimeForRetry(result.exceptionOrNull())) {
+                result = sendOnce()
+            }
+            result
+                .onSuccess { sendResult ->
+                    if (sendResult is PromptSendResult.Completed) {
+                        sendResult.message.info.let { info ->
+                            if (info.providerID != null && info.modelID != null) {
+                                selectedModel = ModelRef(info.providerID, info.modelID)
+                            }
+                        }
+                        // Server finished synchronously; no SSE completion will follow.
+                        isSending = false
+                        chatState.onCompleted()
+                        scope.launch { syncServerMessagesAfterIdle() }
+                    }
+                    // AcceptedAsync keeps isSending=true and lets SSE/polling drive completion.
+                }
+                .onFailure {
+                    if (sseBuffer.isEmpty() && chatState.onSendFailure()) {
+                        errorMsg = (it.message ?: "Unknown error").take(120)
+                        isSending = false
+                        resetStreamBuffers()
+                    }
+                }
+        }
+    }
+
+    LaunchedEffect(sessionId) {
+        pendingQuestion = null
+    }
+
     LaunchedEffect(sessionId) {
         prefs.activeEndpoint.collect { endpoint ->
             val initial = initialEndpointKey
             if (initial == null) {
                 initialEndpointKey = endpoint.identityKey
             } else if (endpoint.identityKey != initial) {
-                onBack()
+                // Connection settings changed while chat was open. Stop active work and warn
+                // the user instead of silently discarding their draft.
+                isSending = false
+                chatState.onAbort()
+                resetStreamBuffers()
+                errorMsg = context.getString(R.string.chat_endpoint_changed)
             }
         }
     }
@@ -541,32 +649,56 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
         }
     }
 
-    // Helper to process picked URIs
+    // Helper to process picked URIs off the main thread with size limits and error feedback.
     fun processUris(uris: List<Uri>) {
-        uris.forEach { uri ->
-            try {
-                val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@forEach
-                val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                val dataUri = "data:$mimeType;base64,$base64"
-                val filename = uri.lastPathSegment?.substringAfterLast("/") ?: "file"
-                val preview = if (mimeType.startsWith("image/")) {
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                } else null
-                attachments = attachments + AttachmentItem(mime = mimeType, dataUri = dataUri, filename = filename, preview = preview)
-            } catch (_: Exception) {}
+        scope.launch {
+            val maxBytes = 10 * 1024 * 1024L
+            val added = mutableListOf<AttachmentItem>()
+            val errors = mutableListOf<String>()
+            withContext(Dispatchers.IO) {
+                uris.forEach { uri ->
+                    try {
+                        val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                        val fileSize = context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
+                        if (fileSize > maxBytes) {
+                            // Quick reject before reading the stream.
+                            errors.add("${uri.lastPathSegment?.substringAfterLast("/") ?: "file"} exceeds 10 MB limit")
+                            return@forEach
+                        }
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@forEach
+                        if (bytes.size > maxBytes) {
+                            errors.add("${uri.lastPathSegment?.substringAfterLast("/") ?: "file"} exceeds 10 MB limit")
+                            return@forEach
+                        }
+                        val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        val dataUri = "data:$mimeType;base64,$base64"
+                        val filename = uri.lastPathSegment?.substringAfterLast("/") ?: "file"
+                        val preview = if (mimeType.startsWith("image/")) {
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        } else null
+                        added.add(AttachmentItem(mime = mimeType, dataUri = dataUri, filename = filename, preview = preview))
+                    } catch (e: Exception) {
+                        errors.add("${uri.lastPathSegment?.substringAfterLast("/") ?: "file"}: ${e.message ?: "failed to read"}")
+                    }
+                }
+            }
+            attachments = attachments + added
+            showAttachMenu = false
+            if (errors.isNotEmpty()) {
+                errorMsg = errors.joinToString("; ").take(120)
+            }
         }
     }
 
     // Image picker
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetMultipleContents()
-    ) { uris -> processUris(uris); showAttachMenu = false }
+    ) { uris -> processUris(uris) }
 
     // File picker
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetMultipleContents()
-    ) { uris -> processUris(uris); showAttachMenu = false }
+    ) { uris -> processUris(uris) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -755,10 +887,21 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
             // No change for 20s while sending → assume server is idle
             if (System.currentTimeMillis() - lastChangeAt > 20_000 && isSending) {
                 val hadNoOutput = sseBuffer.isEmpty() && flushedSseText.isEmpty()
+                val awaitingQuestion = messages.lastOrNull { it.role == "assistant" }?.let { msg ->
+                    (msg.visibleParts + msg.deferredParts).any { it.isQuestionLike() }
+                } == true
                 isSending = false
-                chatState.onCompleted()
+                if (!awaitingQuestion && prefs.connectionMode.first() == ConnectionMode.LOCAL_BUNDLED) {
+                    val api = OpenCodeApi(prefs.activeEndpoint.first())
+                    try {
+                        withTimeoutOrNull(3_000) { api.abort(sessionId) }
+                    } finally {
+                        api.close()
+                    }
+                }
+                if (hadNoOutput && !awaitingQuestion) chatState.onAbort() else chatState.onCompleted()
                 scope.launch { syncServerMessagesAfterIdle() }
-                if (hadNoOutput) {
+                if (hadNoOutput && !awaitingQuestion) {
                     errorMsg = context.getString(R.string.chat_no_response)
                 }
             }
@@ -996,7 +1139,10 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                                                     sessions.firstOrNull { s ->
                                                         s.id != sessionId && (
                                                             s.title.startsWith("Subtask worker from $sessionId") ||
-                                                                (s.title.contains("(@") && s.title.contains("subagent)"))
+                                                                (
+                                                                    s.title.contains("subagent", ignoreCase = true) &&
+                                                                        s.title.contains(sessionId)
+                                                                )
                                                         )
                                                     }?.id
                                                 } finally {
@@ -1006,10 +1152,13 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                                                     subtaskWorkerSid = found
                                                     onSubagentNavigate(found)
                                                 } else {
-                                                    errorMsg = "Subagent session not found"
+                                                    errorMsg = context.getString(R.string.chat_subagent_not_found)
                                                 }
                                             }
                                         }
+                                    },
+                                    onQuestionClick = { prompt ->
+                                        pendingQuestion = prompt
                                     },
                                 )
                             }
@@ -1475,8 +1624,8 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                                             if (endpoint.mode == ConnectionMode.LOCAL_BUNDLED) {
                                                 api.getMessages(sessionId)
                                                     .getOrNull()
-                                                    ?.takeIf(::hasDanglingEmptyAssistant)
-                                                    ?.let { api.abort(sessionId) }
+                                                    ?.takeIf(::shouldAbortBeforeNextPrompt)
+                                                    ?.let { withTimeoutOrNull(3_000) { api.abort(sessionId) } }
                                             }
                                             api.sendPrompt(
                                                 sessionId = sessionId,
@@ -1574,6 +1723,14 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
             ) {
                 Text(data.visuals.message, style = OcType.mono, color = c.accentInk)
             }
+        }
+
+        pendingQuestion?.let { prompt ->
+            QuestionAnswerSheet(
+                prompt = prompt,
+                onDismiss = { pendingQuestion = null },
+                onSubmit = ::sendQuestionAnswer,
+            )
         }
     }
 }

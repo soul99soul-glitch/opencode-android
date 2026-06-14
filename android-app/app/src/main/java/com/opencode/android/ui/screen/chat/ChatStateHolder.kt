@@ -492,7 +492,7 @@ class ChatStateHolder(
     private fun ChatDisplayPart.hasVisibleContent(): Boolean {
         return when (type) {
             "text", "reasoning" -> !text.isNullOrBlank()
-            "file", "image", "tool", "tool-invocation", "tool-result" -> true
+            "file", "image", "tool", "tool-invocation", "tool-result", "question", "ask", "input", "choice" -> true
             else -> false
         }
     }
@@ -501,7 +501,7 @@ class ChatStateHolder(
         return parts.any { part ->
             when (part.type) {
                 "text", "reasoning" -> !part.text.isNullOrBlank()
-                "file", "image", "tool", "tool-invocation", "tool-result" -> true
+                "file", "image", "tool", "tool-invocation", "tool-result", "question", "ask", "input", "choice" -> true
                 else -> false
             }
         }
@@ -531,6 +531,7 @@ class ChatStateHolder(
             "text" -> "text:$ordinal"
             "reasoning" -> "reasoning:${id ?: ordinal}"
             "tool", "tool-invocation", "tool-result" -> "$type:${callID ?: id ?: ordinal}"
+            "question", "ask", "input", "choice" -> "$type:${id ?: callID ?: ordinal}"
             "file", "image" -> "$type:${id ?: ordinal}"
             else -> "$type:${id ?: ordinal}"
         }
@@ -540,7 +541,19 @@ class ChatStateHolder(
         const val TEXT_PART_RENDER_ID = "text:0"
         const val REASONING_PART_RENDER_ID = "reasoning:stream"
         const val FINAL_TEXT_RENDER_ID = "final-text"
-        val VISIBLE_PART_TYPES = setOf("text", "reasoning", "file", "image", "tool", "tool-invocation", "tool-result")
+        val VISIBLE_PART_TYPES = setOf(
+            "text",
+            "reasoning",
+            "file",
+            "image",
+            "tool",
+            "tool-invocation",
+            "tool-result",
+            "question",
+            "ask",
+            "input",
+            "choice",
+        )
         val DEFERRED_PART_TYPES = setOf("tool", "tool-invocation", "tool-result", "step-start", "step-finish")
     }
 }

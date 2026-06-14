@@ -170,6 +170,8 @@
     <string name="chat_loading_agents">Loading agents…</string>
     <string name="chat_no_response">No response received — server may have failed to process the prompt</string>
     <string name="chat_unexpected_response">Unexpected server response</string>
+    <string name="chat_endpoint_changed">Connection settings changed. Return to the session list and reopen this chat.</string>
+    <string name="chat_subagent_not_found">Subagent session not found</string>
     <string name="chat_status_ready">ready</string>
     <string name="chat_status_complete">done</string>
     <string name="chat_status_thinking">thinking…</string>
@@ -189,6 +191,13 @@
     <string name="chat_thinking_collapsed">Thinking</string>
     <string name="chat_chars_count">%d chars</string>
     <string name="chat_no_final_text">No final response text</string>
+    <string name="chat_question_card_title">Needs your input</string>
+    <string name="chat_question_count_suffix">question</string>
+    <string name="chat_question_choose_answer">Choose an answer</string>
+    <string name="chat_question_custom_title">Type your own answer</string>
+    <string name="chat_question_custom_placeholder">Type your answer…</string>
+    <string name="chat_question_ignore">Ignore</string>
+    <string name="chat_question_submit">Submit</string>
     <string name="chat_empty_prompt">What would you like to build?</string>
     <string name="chat_suggest_explain">Explain this codebase</string>
     <string name="chat_suggest_bugs">Find bugs in my code</string>

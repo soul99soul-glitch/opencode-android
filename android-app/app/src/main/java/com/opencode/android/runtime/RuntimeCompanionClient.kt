@@ -1,7 +1,9 @@
 package com.opencode.android.runtime
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -159,6 +161,15 @@ class RuntimeCompanionClient(context: Context) {
     ): Result<Unit> = runCatching {
         val current = status()
         require(current.canStart) { current.message }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            require(granted) {
+                "Notification permission is required to start the local OpenCode runtime on Android 13+"
+            }
+        }
         val cleanedProviderApiKey = providerApiKey.trim()
         val intent = Intent(appContext, OpenCodeService::class.java).apply {
             this.action = action

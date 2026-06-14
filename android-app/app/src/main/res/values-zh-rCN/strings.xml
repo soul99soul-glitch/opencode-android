@@ -170,6 +170,8 @@
     <string name="chat_loading_agents">加载 Agent 中…</string>
     <string name="chat_no_response">未收到响应，服务器可能处理失败</string>
     <string name="chat_unexpected_response">服务器返回异常</string>
+    <string name="chat_endpoint_changed">连接设置已更改，请返回会话列表重新打开该对话。</string>
+    <string name="chat_subagent_not_found">未找到子 Agent 会话</string>
     <string name="chat_status_ready">就绪</string>
     <string name="chat_status_complete">完成</string>
     <string name="chat_status_thinking">思考中…</string>
@@ -189,6 +191,13 @@
     <string name="chat_thinking_collapsed">思考</string>
     <string name="chat_chars_count">%d 字符</string>
     <string name="chat_no_final_text">未生成正文</string>
+    <string name="chat_question_card_title">需要你的输入</string>
+    <string name="chat_question_count_suffix">个问题</string>
+    <string name="chat_question_choose_answer">选择一个答案</string>
+    <string name="chat_question_custom_title">输入自己的答案</string>
+    <string name="chat_question_custom_placeholder">输入你的答案…</string>
+    <string name="chat_question_ignore">忽略</string>
+    <string name="chat_question_submit">提交</string>
     <string name="chat_empty_prompt">想构建点什么？</string>
     <string name="chat_suggest_explain">解释这个代码库</string>
     <string name="chat_suggest_bugs">找找代码里的 Bug</string>

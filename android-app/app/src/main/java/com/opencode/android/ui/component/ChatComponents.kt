@@ -5,10 +5,15 @@ import android.util.Base64
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material3.Icon
@@ -18,12 +23,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -34,13 +41,33 @@ import com.opencode.android.ui.screen.chat.MessagePhase
 import com.opencode.android.ui.theme.LocalOcColors
 import com.opencode.android.ui.theme.OcUserBubbleShape
 import com.opencode.android.ui.theme.OcType
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import androidx.compose.ui.res.stringResource
 import com.opencode.android.R
+
+data class QuestionOption(
+    val label: String,
+    val description: String = "",
+    val value: String = label,
+)
+
+data class QuestionPrompt(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val options: List<QuestionOption> = emptyList(),
+)
 
 @Composable
 fun MessageBubble(
     message: ChatDisplayMessage,
     onSubagentClick: ((sessionId: String, agentName: String) -> Unit)? = null,
+    onQuestionClick: ((QuestionPrompt) -> Unit)? = null,
 ) {
     val isUser = message.role == "user"
     val c = LocalOcColors.current
@@ -48,7 +75,7 @@ fun MessageBubble(
     fun partHasVisibleContent(type: String, text: String?): Boolean {
         return when (type) {
             "text", "reasoning" -> !text.isNullOrBlank()
-            "file", "image", "tool", "tool-invocation", "tool-result" -> true
+            "file", "image", "tool", "tool-invocation", "tool-result", "question", "ask", "input", "choice" -> true
             else -> false
         }
     }
@@ -199,7 +226,13 @@ fun MessageBubble(
                                 Spacer(Modifier.height(6.dp))
                             }
                         }
-                        "tool", "tool-invocation", "tool-result" -> AssistantToolPart(part, onSubagentClick)
+                        "tool", "tool-invocation", "tool-result" -> AssistantToolPart(part, onSubagentClick, onQuestionClick)
+                        "question", "ask", "input", "choice" -> {
+                            part.toQuestionPrompt()?.let { prompt ->
+                                QuestionRequestCard(prompt, onClick = { onQuestionClick?.invoke(prompt) })
+                                Spacer(Modifier.height(6.dp))
+                            }
+                        }
                         "step-start" -> { /* skip */ }
                         "step-finish" -> { /* skip */ }
                         "reasoning" -> {
@@ -227,7 +260,7 @@ fun MessageBubble(
                     message.deferredParts
                         .filter { it.renderId !in renderedPartIds }
                         .filter { it.type == "tool" || it.type == "tool-invocation" || it.type == "tool-result" }
-                        .forEach { part -> AssistantToolPart(part, onSubagentClick) }
+                        .forEach { part -> AssistantToolPart(part, onSubagentClick, onQuestionClick) }
                 }
             }
         }
@@ -238,7 +271,15 @@ fun MessageBubble(
 private fun AssistantToolPart(
     part: ChatDisplayPart,
     onSubagentClick: ((sessionId: String, agentName: String) -> Unit)?,
+    onQuestionClick: ((QuestionPrompt) -> Unit)?,
 ) {
+    if (part.isQuestionLike()) {
+        part.toQuestionPrompt()?.let { prompt ->
+            QuestionRequestCard(prompt, onClick = { onQuestionClick?.invoke(prompt) })
+            Spacer(Modifier.height(3.dp))
+            return
+        }
+    }
     when (part.type) {
         "tool" -> {
             val toolName = part.tool ?: "tool"
@@ -292,6 +333,287 @@ private fun normalizedToolStatus(status: String?): String {
         "completed", "done", "success", "succeeded" -> "done"
         "running", "run", "queued", "pending", "started", "in_progress" -> "run"
         else -> status?.ifBlank { null } ?: "run"
+    }
+}
+
+private fun String.isQuestionToolName(): Boolean =
+    lowercase() in setOf("question", "ask", "input", "choice", "select", "confirm")
+
+internal fun ChatDisplayPart.isQuestionLike(): Boolean =
+    type in setOf("question", "ask", "input", "choice") ||
+        tool?.isQuestionToolName() == true
+
+internal fun ChatDisplayPart.toQuestionPrompt(): QuestionPrompt? {
+    val input = state?.input
+    val metadata = state?.metadata
+    val title = firstString(input, metadata, "question", "title", "prompt", "message", "text")
+        ?: text?.takeIf { it.isNotBlank() }
+        ?: state?.title?.takeIf { it.isNotBlank() }
+        ?: return null
+    val subtitle = firstString(input, metadata, "subtitle", "description", "hint").orEmpty()
+    val options = parseQuestionOptions(input, metadata)
+    return QuestionPrompt(
+        id = callID ?: serverPartId ?: renderId,
+        title = title,
+        subtitle = subtitle,
+        options = options,
+    )
+}
+
+private fun firstString(input: JsonObject?, metadata: JsonObject?, vararg keys: String): String? {
+    return listOf(input, metadata)
+        .filterNotNull()
+        .firstNotNullOfOrNull { obj ->
+            keys.firstNotNullOfOrNull { key ->
+                obj[key]?.asPlainString()?.takeIf { it.isNotBlank() }
+            }
+    }
+}
+
+private fun parseQuestionOptions(vararg containers: JsonObject?): List<QuestionOption> {
+    val items = containers
+        .filterNotNull()
+        .firstNotNullOfOrNull { container ->
+            (container["options"] ?: container["choices"] ?: container["answers"]) as? JsonArray
+        }
+        ?: return emptyList()
+    return items.mapNotNull { item ->
+        when (item) {
+            is JsonPrimitive -> item.contentOrNull?.takeIf { it.isNotBlank() }?.let { QuestionOption(it) }
+            is JsonObject -> {
+                val label = (item["label"] ?: item["title"] ?: item["text"] ?: item["name"])
+                    ?.asPlainString()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val value = (item["value"] ?: item["id"])?.asPlainString()?.takeIf { it.isNotBlank() } ?: label
+                val description = (item["description"] ?: item["subtitle"] ?: item["hint"])?.asPlainString().orEmpty()
+                QuestionOption(label = label, description = description, value = value)
+            }
+            else -> null
+        }
+    }
+}
+
+private fun kotlinx.serialization.json.JsonElement.asPlainString(): String? =
+    when (this) {
+        is JsonPrimitive -> contentOrNull
+        else -> toString().trim('"')
+    }
+
+@Composable
+private fun QuestionRequestCard(prompt: QuestionPrompt, onClick: () -> Unit) {
+    val c = LocalOcColors.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .border(1.4.dp, c.accent, RoundedCornerShape(14.dp))
+            .background(c.accent.copy(alpha = 0.04f), RoundedCornerShape(14.dp))
+            .pressable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier
+                .size(24.dp)
+                .border(2.dp, c.accent, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(8.dp).background(c.accent, RoundedCornerShape(4.dp)))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(stringResource(R.string.chat_question_card_title), style = OcType.bodyStrong, color = c.ink)
+            Text(
+                prompt.title,
+                style = OcType.secondary,
+                color = c.ink3,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text("›", style = OcType.title, color = c.accent)
+    }
+}
+
+@Composable
+fun QuestionAnswerSheet(
+    prompt: QuestionPrompt,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    val c = LocalOcColors.current
+    var selected by remember(prompt.id) { mutableStateOf<QuestionOption?>(null) }
+    var custom by remember(prompt.id) { mutableStateOf("") }
+    val effectiveAnswer = selected?.value ?: custom.trim()
+    val canSubmit = effectiveAnswer.isNotBlank()
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        BoxWithConstraints {
+            val sheetMaxHeight = maxHeight * 0.88f
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.32f))
+                    .pressable { onDismiss() },
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = sheetMaxHeight)
+                        .pressable { }
+                        .background(c.surface, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                        .padding(top = 10.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .size(width = 42.dp, height = 4.dp)
+                            .background(c.line2, RoundedCornerShape(2.dp)),
+                    )
+                    Column(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 22.dp, vertical = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("1/1 ${stringResource(R.string.chat_question_count_suffix)}", style = OcType.mono, color = c.ink3)
+                        Text(prompt.title, style = OcType.title, color = c.ink)
+                        Text(
+                            prompt.subtitle.ifBlank { stringResource(R.string.chat_question_choose_answer) },
+                            style = OcType.secondary,
+                            color = c.ink3,
+                        )
+                        prompt.options.forEach { option ->
+                            QuestionOptionRow(
+                                option = option,
+                                selected = selected == option,
+                                onClick = {
+                                    selected = option
+                                    custom = ""
+                                },
+                            )
+                        }
+                        QuestionCustomAnswerRow(
+                            value = custom,
+                            selected = selected == null && custom.isNotBlank(),
+                            onValueChange = {
+                                custom = it
+                                selected = null
+                            },
+                        )
+                    }
+                    Hairline()
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 22.dp, vertical = 16.dp)
+                            .navigationBarsPadding(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            stringResource(R.string.chat_question_ignore),
+                            style = OcType.bodyStrong,
+                            color = c.ink2,
+                            modifier = Modifier.pressable { onDismiss() },
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Box(
+                            Modifier
+                                .height(48.dp)
+                                .width(112.dp)
+                                .background(if (canSubmit) c.accent else c.ink4.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                .pressable(enabled = canSubmit) { onSubmit(effectiveAnswer) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                stringResource(R.string.chat_question_submit),
+                                style = OcType.bodyStrong,
+                                color = if (canSubmit) c.accentInk else c.surface,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuestionOptionRow(option: QuestionOption, selected: Boolean, onClick: () -> Unit) {
+    val c = LocalOcColors.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .border(1.dp, if (selected) c.accent else c.line2, RoundedCornerShape(14.dp))
+            .background(if (selected) c.accent.copy(alpha = 0.06f) else c.raised, RoundedCornerShape(14.dp))
+            .pressable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(13.dp),
+    ) {
+        Box(
+            Modifier
+                .size(24.dp)
+                .border(2.dp, if (selected) c.accent else c.line2, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) Box(Modifier.size(8.dp).background(c.accent, RoundedCornerShape(4.dp)))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(option.label, style = OcType.bodyStrong, color = c.ink)
+            if (option.description.isNotBlank()) {
+                Text(option.description, style = OcType.secondary, color = c.ink3)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuestionCustomAnswerRow(
+    value: String,
+    selected: Boolean,
+    onValueChange: (String) -> Unit,
+) {
+    val c = LocalOcColors.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .border(1.dp, if (selected) c.accent else c.line2, RoundedCornerShape(14.dp))
+            .background(if (selected) c.accent.copy(alpha = 0.06f) else c.raised, RoundedCornerShape(14.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(13.dp),
+    ) {
+        Box(
+            Modifier
+                .size(24.dp)
+                .border(2.dp, if (selected) c.accent else c.line2, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) Box(Modifier.size(8.dp).background(c.accent, RoundedCornerShape(4.dp)))
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.weight(1f),
+            textStyle = OcType.bodyStrong.copy(color = c.ink),
+            cursorBrush = SolidColor(c.accent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            decorationBox = { inner ->
+                if (value.isEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(stringResource(R.string.chat_question_custom_title), style = OcType.bodyStrong, color = c.ink)
+                        Text(stringResource(R.string.chat_question_custom_placeholder), style = OcType.secondary, color = c.ink4)
+                    }
+                }
+                inner()
+            },
+        )
     }
 }
 

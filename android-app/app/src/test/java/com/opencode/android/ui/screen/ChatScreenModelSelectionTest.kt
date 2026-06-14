@@ -9,6 +9,7 @@ import com.opencode.android.data.model.MessagePart
 import com.opencode.android.data.model.ModelInfo
 import com.opencode.android.data.model.ModelRef
 import com.opencode.android.data.model.Provider
+import com.opencode.android.data.model.ToolState
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -102,6 +103,93 @@ class ChatScreenModelSelectionTest {
                     Message(
                         info = MessageInfo(id = "a1", role = "assistant"),
                         parts = listOf(MessagePart(type = "reasoning", text = "thinking")),
+                    ),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun abortsBeforeNextPromptWhenLatestAssistantIsEmpty() {
+        assertEquals(
+            true,
+            shouldAbortBeforeNextPrompt(
+                listOf(Message(info = MessageInfo(id = "a1", role = "assistant"))),
+            ),
+        )
+    }
+
+    @Test
+    fun abortsBeforeNextPromptWhenLatestAssistantHasReasoningButNoFinalText() {
+        assertEquals(
+            true,
+            shouldAbortBeforeNextPrompt(
+                listOf(
+                    Message(
+                        info = MessageInfo(id = "a1", role = "assistant"),
+                        parts = listOf(MessagePart(type = "reasoning", text = "still thinking")),
+                    ),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun abortsBeforeNextPromptWhenLatestAssistantHasRunningTool() {
+        assertEquals(
+            true,
+            shouldAbortBeforeNextPrompt(
+                listOf(
+                    Message(
+                        info = MessageInfo(id = "a1", role = "assistant"),
+                        parts = listOf(
+                            MessagePart(
+                                type = "tool",
+                                tool = "bash",
+                                callID = "c1",
+                                state = ToolState(status = "running"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun doesNotAbortBeforeNextPromptWhenLatestAssistantIsAskingQuestion() {
+        assertEquals(
+            false,
+            shouldAbortBeforeNextPrompt(
+                listOf(
+                    Message(
+                        info = MessageInfo(id = "a1", role = "assistant"),
+                        parts = listOf(
+                            MessagePart(
+                                type = "tool",
+                                tool = "question",
+                                callID = "q1",
+                                state = ToolState(status = "running"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun doesNotAbortBeforeNextPromptWhenLatestAssistantHasFinalText() {
+        assertEquals(
+            false,
+            shouldAbortBeforeNextPrompt(
+                listOf(
+                    Message(
+                        info = MessageInfo(id = "a1", role = "assistant"),
+                        parts = listOf(
+                            MessagePart(type = "reasoning", text = "thinking"),
+                            MessagePart(type = "text", text = "final answer"),
+                        ),
                     ),
                 ),
             ),

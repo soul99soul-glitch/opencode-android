@@ -47,7 +47,19 @@ class RuntimeProcessManager(private val context: Context) {
             val resolved = WorkspaceResolver.resolve(context, workspaceName, workspaceTreeUri)
             val workspace = resolved.runtimeDir
             if (resolved.usesSafBridge) {
-                SafBridgeSync.syncDown(context, resolved.treeUri!!, workspace)
+                // Block briefly for the first sync so the runtime sees an initial snapshot,
+                // but do not hang startup if the external folder is huge or slow.
+                try {
+                    SafBridgeSync.syncDown(context, resolved.treeUri!!, workspace, timeoutMillis = 10_000L)
+                } catch (e: Exception) {
+                    Log.w(
+                        "OpenCodeRuntime",
+                        "Initial SAF sync-down did not finish within 10s, starting runtime with partial bridge",
+                        e,
+                    )
+                }
+                // Continue syncing in the background after serve starts.
+                SafBridgeSync.syncDownAsync(context, resolved.treeUri!!, workspace)
             }
             if (RuntimeSupport.needsInstall(context)) {
                 stopBlocking()
@@ -228,19 +240,43 @@ class RuntimeProcessManager(private val context: Context) {
         }
     }
 
-    private fun findExecutable(): File? =
+    private fun findExecutable(): File? {
         listOf(
             File(context.applicationInfo.nativeLibraryDir, "libopencode_runtime.so"),
             File(context.applicationInfo.nativeLibraryDir, "libopencode.so"),
-        ).firstOrNull { it.exists() && it.canExecute() }
+        ).forEach { file ->
+            if (!file.exists()) return@forEach
+            if (file.canExecute()) return file
+            // APK extraction does not always preserve the executable bit (some OEM ROMs).
+            if (file.setExecutable(true) && file.canExecute()) return file
+            // Fallback to chmod when the Java API is ignored by the filesystem.
+            runCatching {
+                Runtime.getRuntime()
+                    .exec(arrayOf("/system/bin/sh", "-c", "chmod 755 '${file.absolutePath}'"))
+                    .waitFor()
+            }
+            if (file.canExecute()) return file
+        }
+        return null
+    }
 
     private fun waitUntilHealthy(proc: Process, port: Int, serverPassword: String) {
         repeat(30) {
-            if (!proc.isAlive) throw IllegalStateException("OpenCode runtime exited during startup")
+            if (!proc.isAlive) {
+                val tail = readRecentOutput().lines().takeLast(20).joinToString("\n")
+                throw IllegalStateException(
+                    "OpenCode runtime exited during startup" +
+                        if (tail.isNotBlank()) ":\n$tail" else ""
+                )
+            }
             Thread.sleep(500)
             if (isHealthy(port, serverPassword)) return
         }
-        throw IllegalStateException("OpenCode runtime did not become healthy")
+        val tail = readRecentOutput().lines().takeLast(20).joinToString("\n")
+        throw IllegalStateException(
+            "OpenCode runtime did not become healthy" +
+                if (tail.isNotBlank()) ":\n$tail" else ""
+        )
     }
 
     private fun isHealthy(port: Int, serverPassword: String): Boolean =
@@ -309,8 +345,18 @@ class RuntimeProcessManager(private val context: Context) {
         val debuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         Thread {
             runCatching {
+                val ring = ArrayDeque<String>(MAX_RUNTIME_LOG_LINES)
                 proc.inputStream.bufferedReader().forEachLine { line ->
                     if (debuggable) Log.d("OpenCodeRuntime", line)
+                    synchronized(ring) {
+                        ring.addLast(line)
+                        if (ring.size > MAX_RUNTIME_LOG_LINES) ring.removeFirst()
+                    }
+                }
+                // Persist the tail of the log so release builds can be diagnosed.
+                val logFile = File(context.filesDir, RUNTIME_LOG_FILE)
+                synchronized(ring) {
+                    logFile.writeText(ring.joinToString("\n", postfix = "\n"))
                 }
             }
         }.apply {
@@ -318,6 +364,11 @@ class RuntimeProcessManager(private val context: Context) {
             isDaemon = true
             start()
         }
+    }
+
+    private fun readRecentOutput(): String {
+        val logFile = File(context.filesDir, RUNTIME_LOG_FILE)
+        return runCatching { logFile.readText().trim() }.getOrDefault("")
     }
 
     private fun tryAdoptHealthyRuntime(
@@ -363,7 +414,7 @@ class RuntimeProcessManager(private val context: Context) {
         SafBridgeSync.cancelScheduledSync()
         val treeUri = activeTreeUri ?: return
         val bridgeDir = activeBridgeDir ?: return
-        runCatching { SafBridgeSync.syncUp(context, bridgeDir, treeUri) }
+        runCatching { SafBridgeSync.syncUp(context, bridgeDir, treeUri, timeoutMillis = 5_000L) }
             .onFailure { Log.w("OpenCodeRuntime", "SAF workspace sync-up failed", it) }
     }
 
@@ -388,6 +439,8 @@ class RuntimeProcessManager(private val context: Context) {
 
     private companion object {
         const val MAX_PREFLIGHT_OUTPUT = 4096
+        const val MAX_RUNTIME_LOG_LINES = 200
+        const val RUNTIME_LOG_FILE = "opencode-runtime.log"
     }
 }
 

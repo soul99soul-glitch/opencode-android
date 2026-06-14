@@ -16,16 +16,32 @@ object SafBridgeSync {
     @Volatile
     private var scheduledSync: ScheduledFuture<*>? = null
 
-    fun syncDown(context: Context, treeUri: Uri, targetDir: File) {
+    fun syncDown(
+        context: Context,
+        treeUri: Uri,
+        targetDir: File,
+        timeoutMillis: Long = 5_000L,
+    ) {
         executor.submit {
             SafTreeSync.syncDown(context, treeUri, targetDir)
-        }.get(5, TimeUnit.MINUTES)
+        }.get(timeoutMillis, TimeUnit.MILLISECONDS)
     }
 
-    fun syncUp(context: Context, sourceDir: File, treeUri: Uri) {
+    fun syncDownAsync(context: Context, treeUri: Uri, targetDir: File) {
+        executor.execute {
+            SafTreeSync.syncDown(context, treeUri, targetDir)
+        }
+    }
+
+    fun syncUp(
+        context: Context,
+        sourceDir: File,
+        treeUri: Uri,
+        timeoutMillis: Long = 5_000L,
+    ) {
         executor.submit {
             SafTreeSync.syncUp(context, sourceDir, treeUri)
-        }.get(5, TimeUnit.MINUTES)
+        }.get(timeoutMillis, TimeUnit.MILLISECONDS)
     }
 
     fun syncUpAsync(context: Context, sourceDir: File, treeUri: Uri) {
