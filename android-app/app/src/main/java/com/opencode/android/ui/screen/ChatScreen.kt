@@ -325,10 +325,9 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
     var isSending by remember { mutableStateOf(false) }
     var inputText by remember { mutableStateOf(TextFieldValue("")) }
     val rawText = inputText.text
-    val sseBuffer = remember(sessionId) { StringBuilder() }
-    val reasoningSseBuffer = remember(sessionId) { StringBuilder() }
-    val flushedSseText = remember(sessionId) { StringBuilder() }
-    val flushedReasoningSseText = remember(sessionId) { StringBuilder() }
+    // Thread-safe SSE accumulator: the IO-thread SSE reader and the main-thread 100ms
+    // throttle loop both touch these buffers, so they must be Mutex-guarded.
+    val sse = remember(sessionId) { com.opencode.android.ui.screen.chat.SseTextAggregator() }
     val reversedMessages by remember { derivedStateOf { messages.asReversed() } }
     var selectedAgent by remember { mutableStateOf<String?>(null) }
     var availableAgents by remember { mutableStateOf<List<AgentInfo>>(emptyList()) }
@@ -348,6 +347,10 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
     val listState = rememberLazyListState()
     var lastAgentActivityAt by remember(sessionId) { mutableLongStateOf(System.currentTimeMillis()) }
     var statusClock by remember(sessionId) { mutableLongStateOf(System.currentTimeMillis()) }
+    // Mirrors of the SSE aggregator's non-empty state, refreshed by the throttle loop so the
+    // non-suspend derivedStateOf (agentActivityStatus) can read them without touching the Mutex.
+    var sseHasText by remember(sessionId) { mutableStateOf(false) }
+    var sseHasReasoning by remember(sessionId) { mutableStateOf(false) }
 
     fun markAgentActivity(now: Long = System.currentTimeMillis()) {
         lastAgentActivityAt = now
@@ -387,8 +390,8 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                 val hasText = parts.any { it.type == "text" && !it.text.isNullOrBlank() }
                 when {
                     hasRunningTool -> AgentActivityStatus.Tool
-                    hasText || flushedSseText.isNotBlank() -> AgentActivityStatus.Generating
-                    hasReasoning || flushedReasoningSseText.isNotBlank() -> AgentActivityStatus.Thinking
+                    hasText || sseHasText -> AgentActivityStatus.Generating
+                    hasReasoning || sseHasReasoning -> AgentActivityStatus.Thinking
                     else -> AgentActivityStatus.Thinking
                 }
             }
@@ -439,23 +442,11 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
     val parsedRest = parsedInput?.second?.ifBlank { null }
 
     fun resetStreamBuffers() {
-        sseBuffer.clear()
-        reasoningSseBuffer.clear()
-        flushedSseText.clear()
-        flushedReasoningSseText.clear()
+        scope.launch { sse.reset() }
     }
 
-    fun markSseTextFlushed(text: String) {
-        flushedSseText.clear()
-        flushedSseText.append(text)
-        markAgentActivity()
-    }
-
-    fun markSseReasoningFlushed(text: String) {
-        flushedReasoningSseText.clear()
-        flushedReasoningSseText.append(text)
-        markAgentActivity()
-    }
+    // markSseTextFlushed/markSseReasoningFlushed are no longer needed — the aggregator
+    // self-marks on take*IfChanged. markAgentActivity is called at each flush site instead.
 
     fun Message.firstText(): String? = parts.firstOrNull { it.type == "text" }?.text
     fun Message.hasStructuredParts(): Boolean = parts.any { it.type != "text" }
@@ -597,7 +588,7 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                     // AcceptedAsync keeps isSending=true and lets SSE/polling drive completion.
                 }
                 .onFailure {
-                    if (sseBuffer.isEmpty() && chatState.onSendFailure()) {
+                    if (sse.isTextEmpty() && chatState.onSendFailure()) {
                         errorMsg = (it.message ?: "Unknown error").take(120)
                         isSending = false
                         resetStreamBuffers()
@@ -630,17 +621,18 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
     LaunchedEffect(sessionId) {
         while (true) {
             delay(100)
-            val buf = sseBuffer.toString()
-            if (buf.isNotEmpty() && buf != flushedSseText.toString()) {
-                markSseTextFlushed(buf)
+            // Refresh the non-empty mirrors for the non-suspend agentActivityStatus.
+            sseHasText = sse.snapshotTextNonEmpty()
+            sseHasReasoning = sse.snapshotReasoningNonEmpty()
+            sse.takeTextIfChanged()?.let { buf ->
+                markAgentActivity()
                 chatState.onStreamDeltaFlush(buf)
                 if (listState.firstVisibleItemIndex == 0 && listState.layoutInfo.totalItemsCount > 0) {
                     listState.scrollToItem(0)
                 }
             }
-            val reasoningBuf = reasoningSseBuffer.toString()
-            if (reasoningBuf.isNotEmpty() && reasoningBuf != flushedReasoningSseText.toString()) {
-                markSseReasoningFlushed(reasoningBuf)
+            sse.takeReasoningIfChanged()?.let { reasoningBuf ->
+                markAgentActivity()
                 chatState.onReasoningDeltaFlush(reasoningBuf)
                 if (listState.firstVisibleItemIndex == 0 && listState.layoutInfo.totalItemsCount > 0) {
                     listState.scrollToItem(0)
@@ -802,8 +794,8 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                     "message.part.delta" -> {
                         markAgentActivity()
                         when (props?.deltaPartType()) {
-                            "text" -> sseBuffer.append(props.get("delta")?.jsonPrimitive?.content ?: "")
-                            "reasoning" -> reasoningSseBuffer.append(props.get("delta")?.jsonPrimitive?.content ?: "")
+                            "text" -> sse.appendText(props.get("delta")?.jsonPrimitive?.content ?: "")
+                            "reasoning" -> sse.appendReasoning(props.get("delta")?.jsonPrimitive?.content ?: "")
                         }
                     }
                     "message.part.updated" -> {
@@ -820,12 +812,10 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                                 ) {
                                     return@collect
                                 }
-                                sseBuffer.clear()
-                                sseBuffer.append(snapshot.text)
+                                sse.setTextSnapshot(snapshot.text)
                             }
                             "reasoning" -> {
-                                reasoningSseBuffer.clear()
-                                reasoningSseBuffer.append(snapshot.text)
+                                sse.setReasoningSnapshot(snapshot.text)
                             }
                         }
                     }
@@ -834,12 +824,8 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                         markAgentActivity()
                         if (status == "idle" || status == "completed") {
                             isSending = false
-                            if (sseBuffer.isNotEmpty()) {
-                                chatState.onStreamDeltaFlush(sseBuffer.toString())
-                            }
-                            if (reasoningSseBuffer.isNotEmpty()) {
-                                chatState.onReasoningDeltaFlush(reasoningSseBuffer.toString())
-                            }
+                            sse.takeTextIfChanged()?.let { chatState.onStreamDeltaFlush(it) }
+                            sse.takeReasoningIfChanged()?.let { chatState.onReasoningDeltaFlush(it) }
                             chatState.onCompleted()
                             scope.launch { syncServerMessagesAfterIdle() }
                         }
@@ -872,9 +858,10 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                             markAgentActivity(lastChangeAt)
                             if (latestAssistant?.hasStructuredParts() == true) {
                                 chatState.onServerMessages(serverMsgs).selectedModel?.let { selectedModel = it }
-                            } else if (flushedSseText.isEmpty()) {
+                            } else if (sse.isTextEmpty()) {
                                 latestAssistant?.firstText()?.takeIf { it.isNotBlank() }?.let { text ->
-                                    markSseTextFlushed(text)
+                                    markAgentActivity()
+                                    sse.setTextSnapshot(text)
                                     chatState.onStreamDeltaFlush(text)
                                 }
                             }
@@ -886,7 +873,7 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
             } catch (_: Exception) {}
             // No change for 20s while sending → assume server is idle
             if (System.currentTimeMillis() - lastChangeAt > 20_000 && isSending) {
-                val hadNoOutput = sseBuffer.isEmpty() && flushedSseText.isEmpty()
+                val hadNoOutput = sse.isEmpty()
                 val awaitingQuestion = messages.lastOrNull { it.role == "assistant" }?.let { msg ->
                     (msg.visibleParts + msg.deferredParts).any { it.isQuestionLike() }
                 } == true
@@ -1669,7 +1656,7 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                                             }
                                         }
                                         .onFailure {
-                                            if (sseBuffer.isEmpty() && chatState.onSendFailure()) {
+                                            if (sse.isTextEmpty() && chatState.onSendFailure()) {
                                                 val msg = it.message ?: "Unknown error"
                                                 errorMsg = if (msg.contains("No suitable converter") || msg.contains("SerializationException"))
                                                     context.getString(R.string.chat_unexpected_response)
