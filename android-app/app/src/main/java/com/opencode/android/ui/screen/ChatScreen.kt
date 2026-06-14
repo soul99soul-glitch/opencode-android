@@ -774,11 +774,19 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
         prefs.activeEndpoint.flatMapLatest { endpoint ->
             val api = OpenCodeApi(endpoint)
             api.sessionEvents()
-                .retryWhen { cause, _ ->
+                .retryWhen { cause, attempt ->
                     if (endpoint.mode == ConnectionMode.LOCAL_BUNDLED && cause.isLocalRuntimeConnectFailure()) {
                         restartLocalRuntimeForRetry(cause)
                     }
-                    delay(1_000)
+                    val decision = com.opencode.android.ui.screen.chat.decideSseRetry(
+                        attempt = attempt.toInt(),
+                        isLocalBundled = endpoint.mode == ConnectionMode.LOCAL_BUNDLED,
+                    )
+                    if (!decision.shouldRetry) {
+                        errorMsg = context.getString(R.string.chat_event_stream_unreachable)
+                        return@retryWhen false
+                    }
+                    delay(decision.delayMs)
                     true
                 }
                 .onCompletion { api.close() }

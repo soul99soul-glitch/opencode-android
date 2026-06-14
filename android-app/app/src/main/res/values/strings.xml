@@ -172,6 +172,7 @@
     <string name="chat_unexpected_response">Unexpected server response</string>
     <string name="chat_endpoint_changed">Connection settings changed. Return to the session list and reopen this chat.</string>
     <string name="chat_subagent_not_found">Subagent session not found</string>
+    <string name="chat_event_stream_unreachable">Live updates unavailable — showing cached results.</string>
     <string name="chat_status_ready">ready</string>
     <string name="chat_status_complete">done</string>
     <string name="chat_status_thinking">thinking…</string>

@@ -172,6 +172,7 @@
     <string name="chat_unexpected_response">服务器返回异常</string>
     <string name="chat_endpoint_changed">连接设置已更改，请返回会话列表重新打开该对话。</string>
     <string name="chat_subagent_not_found">未找到子 Agent 会话</string>
+    <string name="chat_event_stream_unreachable">实时更新不可用 — 显示缓存结果。</string>
     <string name="chat_status_ready">就绪</string>
     <string name="chat_status_complete">完成</string>
     <string name="chat_status_thinking">思考中…</string>
