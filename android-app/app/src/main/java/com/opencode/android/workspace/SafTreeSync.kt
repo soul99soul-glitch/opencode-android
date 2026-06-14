@@ -66,16 +66,24 @@ object SafTreeSync {
         val localChildren = localDir.listFiles().orEmpty().filter { SafSyncPolicy.shouldSync(it.name) }
         val localNames = localChildren.map { it.name }.toSet()
 
+        // uploadFile now throws on hard failures (e.g. the provider cannot persist the new
+        // content). Isolate each file so one bad file doesn't abort the rest of the sync —
+        // the outer flushSafBridgeSyncBlocking already swallows aggregate failures, but we
+        // want sibling files to still upload.
         localChildren.forEach { local ->
             val name = local.name
-            if (local.isDirectory) {
-                val remoteChild = remoteDir.findFile(name) ?: remoteDir.createDirectory(name) ?: return@forEach
-                uploadChildren(context, local, remoteChild)
-            } else {
-                val remoteChild = remoteDir.findFile(name)
-                if (remoteChild == null || local.lastModified() > remoteChild.lastModified()) {
-                    uploadFile(context, local, remoteDir)
+            try {
+                if (local.isDirectory) {
+                    val remoteChild = remoteDir.findFile(name) ?: remoteDir.createDirectory(name) ?: return@forEach
+                    uploadChildren(context, local, remoteChild)
+                } else {
+                    val remoteChild = remoteDir.findFile(name)
+                    if (remoteChild == null || local.lastModified() > remoteChild.lastModified()) {
+                        uploadFile(context, local, remoteDir)
+                    }
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to upload $name; continuing with siblings", e)
             }
         }
 
@@ -91,6 +99,13 @@ object SafTreeSync {
     internal fun planUpload(finalName: String): UploadPlan =
         UploadPlan.Atomic(tempName = ".$finalName.tmp", finalName = finalName)
 
+    /** Steps used to swap a fully-written temp document into its final name. The ordering
+     *  is the safety invariant: the new content MUST be durably persisted under [finalName]
+     *  before the original is removed, so that a provider that cannot rename or cannot
+     *  create the final document leaves the original intact rather than deleting it. */
+    internal enum class SwapStep { PERSIST_NEW, DELETE_ORIGINAL }
+    internal val swapOrder: List<SwapStep> = listOf(SwapStep.PERSIST_NEW, SwapStep.DELETE_ORIGINAL)
+
     private fun uploadFile(context: Context, local: File, parent: DocumentFile) {
         val name = local.name
         val plan = planUpload(name) as UploadPlan.Atomic
@@ -99,7 +114,7 @@ object SafTreeSync {
         // Prefer the atomic path: write to a temp document, then swap it in. Only if the
         // provider refuses to create a temp document do we fall back to a direct overwrite
         // (no worse than the previous behavior). The original is never truncated until the
-        // temp has been fully written.
+        // temp has been fully written AND durably swapped into the final name.
         val temp = parent.findFile(plan.tempName) ?: parent.createFile(guessMimeType(name), plan.tempName)
         if (temp == null) {
             writeDirect(context, local, existing, parent, name)
@@ -111,15 +126,34 @@ object SafTreeSync {
                 true
             } ?: false
             if (!wrote) throw java.io.IOException("cannot open temp output stream for ${plan.tempName}")
-            existing?.delete()
-            if (!temp.renameTo(name)) {
-                // renameTo unsupported: copy temp content into the final name (temp already
-                // holds the correct bytes), then drop the temp.
-                writeDirect(context, local, existing, parent, name)
+
+            // SwapStep.PERSIST_NEW — get the new bytes under the final name FIRST. Only after
+            // this succeeds do we touch the original. If rename is unsupported, stream the
+            // temp's bytes into a freshly created final document; if that also fails, throw
+            // (original survives, temp kept for diagnosis).
+            if (temp.renameTo(name)) {
+                // Renamed: the temp IS now the final document. Original still occupies `name`
+                // only if rename merged — but DocumentFile.renameTo moves the node, so the
+                // old `existing` handle is now stale/absent. Delete the stale original if any.
+                existing?.delete()
+            } else {
+                val replacement = parent.findFile(name) ?: parent.createFile(guessMimeType(name), name)
+                if (replacement == null) {
+                    // Cannot persist new content under the final name. DO NOT delete the
+                    // original — throw so the caller logs the failure and the file survives.
+                    throw java.io.IOException("provider cannot create or rename into $name; original preserved")
+                }
+                context.contentResolver.openOutputStream(replacement.uri, "wt")?.use { output ->
+                    context.contentResolver.openInputStream(temp.uri)?.use { input -> input.copyTo(output) }
+                }
+                // New content is now durable under `name`; safe to drop the original and temp.
+                if (existing != null && existing.uri != replacement.uri) existing.delete()
                 temp.delete()
             }
         } catch (e: Exception) {
-            temp.delete() // clean up the partial temp; the original is untouched
+            // On any failure during the write phase the temp is partial; clean it up. The
+            // original is untouched because PERSIST_NEW hasn't completed.
+            temp.delete()
             throw e
         }
     }

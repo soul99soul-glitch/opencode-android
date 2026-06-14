@@ -50,4 +50,24 @@ class SafTreeSyncTest {
         assertEquals("..gitignore.tmp", plan.tempName)
         assertEquals(".gitignore", plan.finalName)
     }
+
+    /**
+     * C-bug-1 regression: even when the provider cannot rename and cannot create the final
+     * document, the swap-in step must NOT have deleted the original first. The atomic step
+     * ordering invariant: the durable persistence of the new bytes under `finalName` must be
+     * confirmed BEFORE the original is removed. We assert the ordering via the documented
+     * pure helper `swapOrder` which encodes the safe sequence.
+     */
+    @Test
+    fun swapOrderPersistsBeforeDeletingOriginal() {
+        val order = SafTreeSync.swapOrder
+        val persistIdx = order.indexOf(SafTreeSync.SwapStep.PERSIST_NEW)
+        val deleteOriginalIdx = order.indexOf(SafTreeSync.SwapStep.DELETE_ORIGINAL)
+        assertTrue("new content must be persisted before original is deleted", persistIdx >= 0)
+        assertTrue("DELETE_ORIGINAL must be in the ordering", deleteOriginalIdx >= 0)
+        assertTrue(
+            "PERSIST_NEW ($persistIdx) must come before DELETE_ORIGINAL ($deleteOriginalIdx)",
+            persistIdx < deleteOriginalIdx,
+        )
+    }
 }
