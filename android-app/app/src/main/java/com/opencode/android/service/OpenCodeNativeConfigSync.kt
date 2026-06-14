@@ -106,7 +106,11 @@ object OpenCodeNativeConfigSync {
             existing.forEach { (key, value) ->
                 if (key != "mcp" && key != "plugin") put(key, value)
             }
-            if (validServers.isNotEmpty()) {
+            // Preserve MCP servers the app cannot manage (stdio/sse/http/local — anything whose
+            // type is present and not "remote"). The app only owns "remote" servers; rewriting
+            // the whole mcp section would silently delete agent-configured stdio servers.
+            val preservedServers = preservedNonRemoteMcpEntries(existing)
+            if (validServers.isNotEmpty() || preservedServers.isNotEmpty()) {
                 putJsonObject("mcp") {
                     validServers.forEach { server ->
                         val token = tokensByName[server.name].orEmpty().trim()
@@ -126,6 +130,8 @@ object OpenCodeNativeConfigSync {
                             }
                         }
                     }
+                    // Append preserved non-remote entries verbatim.
+                    preservedServers.forEach { (name, entry) -> put(name, entry) }
                 }
             }
             if (validPlugins.isNotEmpty()) {
@@ -307,6 +313,24 @@ object OpenCodeNativeConfigSync {
             )
         }
         return results
+    }
+
+    /**
+     * MCP server entries the app cannot manage (any whose type is present and not "remote" —
+     * e.g. stdio/sse/http/local). Preserved verbatim on write so a remote-server rewrite does
+     * not silently delete agent-configured local MCP servers.
+     */
+    private fun preservedNonRemoteMcpEntries(root: JsonObject): List<Pair<String, JsonElement>> {
+        val mcp = root["mcp"]?.jsonObject ?: return emptyList()
+        val preserved = mutableListOf<Pair<String, JsonElement>>()
+        for ((name, value) in mcp) {
+            val obj = runCatching { value.jsonObject }.getOrNull() ?: continue
+            val type = obj["type"].asJsonString().orEmpty()
+            if (type.isNotBlank() && !type.equals("remote", ignoreCase = true)) {
+                preserved += name to value
+            }
+        }
+        return preserved
     }
 
     private fun JsonElement?.asJsonString(): String? = when (this) {

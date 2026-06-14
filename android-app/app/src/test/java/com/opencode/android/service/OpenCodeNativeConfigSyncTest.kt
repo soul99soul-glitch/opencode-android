@@ -114,8 +114,36 @@ class OpenCodeNativeConfigSyncTest {
         OpenCodeNativeConfigSync.write(filesDir, servers = emptyList(), pluginSpecs = emptyList(), tokensByName = emptyMap())
 
         val root = json.parseToJsonElement(File(configDir, "opencode.json").readText()).jsonObject
+        // A remote server not in the new list is removed (app manages remote servers).
         assertFalse(root.containsKey("mcp"))
         assertFalse(root.containsKey("plugin"))
+    }
+
+    @Test
+    fun writePreservesNonRemoteMcpServersAgentConfigured() {
+        // C/I4: a stdio MCP server the agent configured must survive a remote-server rewrite.
+        val filesDir = tempDir("write-stdio")
+        val configDir = OpenCodeNativeConfigSync.nativeConfigDir(filesDir)
+        configDir.mkdirs()
+        File(configDir, "opencode.json").writeText(
+            """{"mcp":{"local-npx":{"type":"stdio","command":"npx","args":["-y","server"]}}}""",
+        )
+
+        OpenCodeNativeConfigSync.write(
+            filesDir = filesDir,
+            servers = listOf(McpServerConfig("ctx", "https://mcp.example/sse")),
+            pluginSpecs = emptyList(),
+            tokensByName = emptyMap(),
+        )
+
+        val root = json.parseToJsonElement(File(configDir, "opencode.json").readText()).jsonObject
+        val mcp = root["mcp"]!!.jsonObject
+        // App-managed remote server written.
+        assertEquals("remote", mcp["ctx"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        // Agent-configured stdio server preserved verbatim.
+        val stdio = mcp["local-npx"]!!.jsonObject
+        assertEquals("stdio", stdio["type"]!!.jsonPrimitive.content)
+        assertEquals("npx", stdio["command"]!!.jsonPrimitive.content)
     }
 
     @Test
