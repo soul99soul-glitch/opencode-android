@@ -28,10 +28,15 @@ object SafTreeSync {
     }
 
     private fun copyChildren(context: Context, parent: DocumentFile, targetDir: File) {
+        // Sync-down is strictly additive: remote files are copied into the bridge, but
+        // bridge files absent from the remote snapshot are NEVER deleted here. The bridge
+        // dir is also the runtime's live workspace, so a file the agent just wrote (and
+        // which therefore has no remote counterpart yet) would otherwise be lost on every
+        // sync-down (startup, restart, retry). Authoritative deletion of stale bridge
+        // entries is not a sync-down responsibility.
         val remoteChildren = parent.listFiles().filter { child ->
             SafSyncPolicy.shouldSync(child.name.orEmpty())
         }
-        val remoteNames = remoteChildren.mapNotNull { it.name }.toSet()
 
         remoteChildren.forEach { child ->
             val name = child.name ?: return@forEach
@@ -43,8 +48,6 @@ object SafTreeSync {
                 copyFile(context, child, File(targetDir, name))
             }
         }
-
-        pruneLocalMissing(remoteNames, targetDir)
     }
 
     private fun copyFile(context: Context, source: DocumentFile, target: File) {
@@ -92,16 +95,6 @@ object SafTreeSync {
         val remote = parent.createFile(guessMimeType(name), name) ?: return
         context.contentResolver.openOutputStream(remote.uri)?.use { output ->
             local.inputStream().use { input -> input.copyTo(output) }
-        }
-    }
-
-    internal fun pruneLocalMissing(remoteNames: Set<String>, targetDir: File) {
-        targetDir.listFiles()?.forEach { local ->
-            val name = local.name
-            if (!SafSyncPolicy.shouldSync(name)) return@forEach
-            if (name !in remoteNames) {
-                local.deleteRecursively()
-            }
         }
     }
 
