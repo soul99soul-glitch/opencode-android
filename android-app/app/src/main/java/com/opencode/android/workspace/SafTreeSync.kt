@@ -50,13 +50,57 @@ object SafTreeSync {
         }
     }
 
+    /** Pure decision: should a file be copied given its local and remote length+hash?
+     *  Replaces the mtime-only gate, which was unreliable because DocumentFile.lastModified()
+     *  is 0 or wrong on many SAF providers. When the remote hash is unknown (null) we copy to
+     *  be safe; otherwise we copy only when length differs or content differs. */
+    internal fun shouldCopyFile(localLength: Long, localHash: String, remoteLength: Long, remoteHash: String?): Boolean =
+        localLength != remoteLength || remoteHash == null || localHash != remoteHash
+
+    /** SHA-256 hex of bytes. Used for content-based sync comparison. */
+    internal fun hashBytes(bytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) sb.append(HEX[b.toInt() ushr 4 and 0x0F]).append(HEX[b.toInt() and 0x0F])
+        return sb.toString()
+    }
+
+    private fun hashFile(file: File): String = hashBytes(file.readBytes())
+
+    private fun hashRemote(context: Context, doc: DocumentFile): String? =
+        runCatching {
+            context.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }?.let(::hashBytes)
+        }.getOrNull()
+
+    /** Upload gate: copy local→remote when lengths differ or content hashes differ. Falls
+     *  back to copying when the remote hash can't be read (to be safe, mirrors the download
+     *  direction's null-means-copy rule). Replaces the mtime-only comparison. */
+    private fun shouldUploadFile(context: Context, local: File, remote: DocumentFile): Boolean {
+        val localLength = local.length()
+        if (localLength != remote.length()) return true
+        val localHash = runCatching { hashFile(local) }.getOrNull() ?: return true
+        val remoteHash = hashRemote(context, remote) ?: return true
+        return shouldCopyFile(localLength, localHash, remoteLength = localLength, remoteHash = remoteHash)
+    }
+
+    private val HEX = "0123456789abcdef".toCharArray()
+
     private fun copyFile(context: Context, source: DocumentFile, target: File) {
         target.parentFile?.mkdirs()
-        val sourceModified = source.lastModified()
-        if (target.exists() && target.lastModified() >= sourceModified && target.length() == source.length()) return
+        val sourceLength = source.length()
+        // Content-based skip: only avoid the copy when length AND hash match. mtime alone is
+        // unreliable on many SAF providers (returns 0 or stale), so it is no longer the gate.
+        if (target.exists() && target.length() == sourceLength) {
+            val localHash = runCatching { hashFile(target) }.getOrNull()
+            val remoteHash = hashRemote(context, source)
+            if (localHash != null && shouldCopyFile(target.length(), localHash, sourceLength, remoteHash).not()) {
+                return
+            }
+        }
         context.contentResolver.openInputStream(source.uri)?.use { input ->
             target.outputStream().use { output -> input.copyTo(output) }
         }
+        val sourceModified = source.lastModified()
         if (sourceModified > 0L) {
             target.setLastModified(sourceModified)
         }
@@ -78,7 +122,8 @@ object SafTreeSync {
                     uploadChildren(context, local, remoteChild)
                 } else {
                     val remoteChild = remoteDir.findFile(name)
-                    if (remoteChild == null || local.lastModified() > remoteChild.lastModified()) {
+                    val shouldUpload = remoteChild == null || shouldUploadFile(context, local, remoteChild)
+                    if (shouldUpload) {
                         uploadFile(context, local, remoteDir)
                     }
                 }

@@ -1,6 +1,7 @@
 package com.opencode.android.workspace
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -68,6 +69,38 @@ class SafTreeSyncTest {
         assertTrue(
             "PERSIST_NEW ($persistIdx) must come before DELETE_ORIGINAL ($deleteOriginalIdx)",
             persistIdx < deleteOriginalIdx,
+        )
+    }
+
+    /**
+     * C3: the sync gate must not rely on mtime alone (DocumentFile.lastModified is 0 or
+     * inaccurate on many providers). Same-length content edits must be detected.
+     */
+    @Test
+    fun shouldCopyWhenLengthDifferOrHashDifferOrNull() {
+        // length differ
+        assertTrue(SafTreeSync.shouldCopyFile(10, "a", 9, "a"))
+        // remote hash unknown (provider couldn't tell us) → copy to be safe
+        assertTrue(SafTreeSync.shouldCopyFile(10, "a", 10, null))
+        // same length, different content
+        assertTrue(SafTreeSync.shouldCopyFile(10, "a", 10, "b"))
+        // identical
+        assertFalse(SafTreeSync.shouldCopyFile(10, "a", 10, "a"))
+    }
+
+    @Test
+    fun hashIsStableSHA256HexOfEmpty() {
+        assertEquals(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            SafTreeSync.hashBytes(ByteArray(0)),
+        )
+    }
+
+    @Test
+    fun hashIsStableSHA256OfABC() {
+        assertEquals(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            SafTreeSync.hashBytes("abc".toByteArray()),
         )
     }
 }
