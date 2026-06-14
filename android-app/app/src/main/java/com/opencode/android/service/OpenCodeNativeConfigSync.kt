@@ -37,9 +37,6 @@ object OpenCodeNativeConfigSync {
         val mcpServers: List<ImportedMcpServer> = emptyList(),
         val plugins: List<String> = emptyList(),
         val defaultPluginPackagePresent: Boolean = false,
-        /** Plaintext tokens found on non-remote (e.g. stdio) MCP servers — captured for import
-         *  into the secure store and scrubbed from the on-disk config on write. */
-        val nonRemoteTokens: Map<String, String> = emptyMap(),
     )
 
     data class ImportedMcpServer(
@@ -54,7 +51,6 @@ object OpenCodeNativeConfigSync {
     fun read(filesDir: File): NativeSnapshot {
         val mcpByName = linkedMapOf<String, ImportedMcpServer>()
         val plugins = linkedSetOf<String>()
-        val nonRemoteTokens = linkedMapOf<String, String>()
 
         CONFIG_FILENAMES.forEach { filename ->
             val file = File(nativeConfigDir(filesDir), filename)
@@ -63,9 +59,6 @@ object OpenCodeNativeConfigSync {
             val root = runCatching { parseRoot(file.readText(), allowComments) }.getOrNull() ?: return@forEach
             parseMcpSection(root).forEach { entry -> mcpByName[entry.name] = entry }
             parsePluginSection(root).forEach { plugins.add(it) }
-            // Capture plaintext tokens on non-remote servers so they're imported into the
-            // secure store and scrubbed from disk on write (C6).
-            collectNonRemoteTokens(root).forEach { (name, token) -> nonRemoteTokens[name] = token }
         }
 
         val packagePlugins = readPackageJsonPlugins(filesDir)
@@ -75,7 +68,6 @@ object OpenCodeNativeConfigSync {
             mcpServers = mcpByName.values.toList(),
             plugins = plugins.toList(),
             defaultPluginPackagePresent = hasDefaultPluginPackage(filesDir),
-            nonRemoteTokens = nonRemoteTokens,
         )
     }
 
@@ -217,8 +209,7 @@ object OpenCodeNativeConfigSync {
                     val token = entry.token?.trim().orEmpty()
                     if (token.isNotBlank()) entry.name to token else null
                 }
-                .toMap()
-                .plus(snapshot.nonRemoteTokens),
+                .toMap(),
         )
     }
 
@@ -331,10 +322,8 @@ object OpenCodeNativeConfigSync {
 
     /**
      * MCP server entries the app cannot manage (any whose type is present and not "remote" —
-     * e.g. stdio/sse/http/local). Preserved on write so a remote-server rewrite does not
-     * silently delete agent-configured local MCP servers. Plaintext bearer tokens in their
-     * Authorization header are scrubbed to {env:...} references so secrets don't persist on
-     * disk (C6); the original token is captured separately for import into the secure store.
+     * e.g. stdio/sse/http/local). Preserved verbatim on write so a remote-server rewrite does
+     * not silently delete agent-configured local MCP servers.
      */
     private fun preservedNonRemoteMcpEntries(root: JsonObject): List<Pair<String, JsonElement>> {
         val mcp = root["mcp"]?.jsonObject ?: return emptyList()
@@ -343,42 +332,10 @@ object OpenCodeNativeConfigSync {
             val obj = runCatching { value.jsonObject }.getOrNull() ?: continue
             val type = obj["type"].asJsonString().orEmpty()
             if (type.isNotBlank() && !type.equals("remote", ignoreCase = true)) {
-                preserved += name to scrubAuthorization(name, obj)
+                preserved += name to value
             }
         }
         return preserved
-    }
-
-    /** Plaintext tokens found on non-remote MCP servers (name → token), for secure-store
-     *  import + on-disk scrubbing. {env:...} refs are skipped (already indirected). */
-    private fun collectNonRemoteTokens(root: JsonObject): Map<String, String> {
-        val mcp = root["mcp"]?.jsonObject ?: return emptyMap()
-        val tokens = linkedMapOf<String, String>()
-        for ((name, value) in mcp) {
-            val obj = runCatching { value.jsonObject }.getOrNull() ?: continue
-            val type = obj["type"].asJsonString().orEmpty()
-            if (type.isBlank() || type.equals("remote", ignoreCase = true)) continue
-            val auth = parseAuthorization(obj["headers"]?.jsonObject?.get("Authorization"))
-            val token = auth.plainToken?.trim().orEmpty()
-            if (token.isNotBlank()) tokens[name.trim()] = token
-        }
-        return tokens
-    }
-
-    /**
-     * Returns a copy of [obj] with any plaintext Authorization header rewritten to an
-     * {env:OPENCODE_MCP_TOKEN_<NAME>} reference. {env:...} refs and non-bearer headers are
-     * left untouched. Pure/testable.
-     */
-    internal fun scrubAuthorization(serverName: String, obj: JsonObject): JsonObject {
-        val headers = obj["headers"]?.jsonObject ?: return obj
-        val auth = headers["Authorization"] ?: return obj
-        val raw = runCatching { auth.jsonPrimitive.content }.getOrNull() ?: return obj
-        if (isEnvRef(raw.trim()) || raw.isBlank()) return obj
-        val tokenEnv = RuntimeContract.mcpTokenEnvForName(serverName.trim())
-        val scrubbedHeaders = headers.toMutableMap()
-        scrubbedHeaders["Authorization"] = JsonPrimitive("Bearer {env:$tokenEnv}")
-        return JsonObject(obj.toMutableMap().apply { put("headers", JsonObject(scrubbedHeaders)) })
     }
 
     private fun JsonElement?.asJsonString(): String? = when (this) {
