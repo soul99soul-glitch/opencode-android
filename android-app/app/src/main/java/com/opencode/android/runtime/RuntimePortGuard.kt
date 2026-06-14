@@ -7,12 +7,23 @@ import java.util.Locale
 
 /** Detects which process owns a localhost TCP listen port (used to reject foreign runtime serves). */
 internal object RuntimePortGuard {
-    private const val LOOPBACK_HEX = "0100007F"
+    // IPv4 loopback 127.0.0.1 in /proc/net/tcp little-endian hex.
+    private const val LOOPBACK_HEX_V4 = "0100007F"
+    // IPv4 wildcard 0.0.0.0.
+    private const val WILDCARD_HEX_V4 = "00000000"
+    // IPv6 loopback ::1 in /proc/net/tcp6 (4 little-endian uint32 words).
+    private const val LOOPBACK_HEX_V6 = "00000000000000000000000001000000"
+    // IPv6 wildcard ::.
+    private const val WILDCARD_HEX_V6 = "00000000000000000000000000000000"
     private const val TCP_STATE_LISTEN = "0A"
 
-    fun findListeningPid(port: Int, hostHex: String = LOOPBACK_HEX): Int? {
+    fun findListeningPid(port: Int): Int? {
         val portHex = portToProcHex(port)
-        val inode = readTcpSocketInode(hostHex, portHex) ?: return null
+        // Match loopback OR wildcard on both IPv4 and IPv6 so adoption succeeds regardless of
+        // whether the runtime bound 127.0.0.1, 0.0.0.0, ::1, or ::.
+        val inode = readTcpSocketInode(portHex, isV6 = false)
+            ?: readTcpSocketInode(portHex, isV6 = true)
+            ?: return null
         return findPidForSocketInode(inode)
     }
 
@@ -34,8 +45,12 @@ internal object RuntimePortGuard {
         return String.format(Locale.US, "%04X", value)
     }
 
-    private fun readTcpSocketInode(localHostHex: String, localPortHex: String): String? = runCatching {
-        parseListeningInode(File("/proc/net/tcp").readLines().drop(1), localHostHex, localPortHex)
+    private fun readTcpSocketInode(localPortHex: String, isV6: Boolean): String? = runCatching {
+        val file = if (isV6) File("/proc/net/tcp6") else File("/proc/net/tcp")
+        val (loopback, wildcard) = if (isV6) LOOPBACK_HEX_V6 to WILDCARD_HEX_V6 else LOOPBACK_HEX_V4 to WILDCARD_HEX_V4
+        val lines = file.readLines().drop(1)
+        parseListeningInode(lines, loopback, localPortHex)
+            ?: parseListeningInode(lines, wildcard, localPortHex)
     }.getOrNull()
 
     internal fun parseListeningInode(lines: List<String>, localHostHex: String, localPortHex: String): String? {
@@ -56,14 +71,28 @@ internal object RuntimePortGuard {
     }
 
     private fun findPidForSocketInode(inode: String): Int? {
+        // A listening socket is inherited by every forked child (git, plugins), so the inode
+        // appears in many processes' fd tables. Prefer the one whose cmdline contains
+        // 'libopencode_runtime.so' AND 'serve' — that's the actual serve process — falling
+        // back to the first fd match if cmdline can't be read.
+        var fallback: Int? = null
         File("/proc").listFiles()?.forEach { entry ->
             val pid = entry.name.toIntOrNull() ?: return@forEach
             val fdDir = File(entry, "fd")
-            fdDir.listFiles()?.forEach { fd ->
-                val target = runCatching { Os.readlink(fd.absolutePath) }.getOrNull() ?: return@forEach
-                if (target == "socket:[$inode]") return pid
+            val owns = fdDir.listFiles()?.any { fd ->
+                val target = runCatching { Os.readlink(fd.absolutePath) }.getOrNull()
+                target == "socket:[$inode]"
+            } == true
+            if (owns) {
+                val cmdline = runCatching {
+                    File(entry, "cmdline").readText().replace('\u0000', ' ')
+                }.getOrNull().orEmpty()
+                if (cmdline.contains("libopencode_runtime.so") && cmdline.contains("serve")) {
+                    return pid
+                }
+                if (fallback == null) fallback = pid
             }
         }
-        return null
+        return fallback
     }
 }

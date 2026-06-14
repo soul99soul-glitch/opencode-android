@@ -173,6 +173,8 @@ class OpenCodeApi private constructor(
         val response = client.delete("$baseUrl/session/$sessionId")
         // Drain the body so the connection returns to the pool (default 5/host; without
         // draining, deleting several sessions saturates the pool and stalls other calls).
+        // bodyAsText consumes and closes the body on completion; wrap in runCatching so a
+        // read failure still lets this function return a Result without throwing.
         runCatching { response.bodyAsText() }
     }
 
