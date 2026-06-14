@@ -171,6 +171,44 @@ class OpenCodeNativeConfigSyncTest {
     }
 
     @Test
+    fun writeScrubsPlaintextBearerFromPreservedNonRemoteServer() {
+        // C6: a stdio server with a plaintext bearer token must have it scrubbed to {env:...}
+        // on write, so the secret does not persist on disk.
+        val filesDir = tempDir("scrub-token")
+        val configDir = OpenCodeNativeConfigSync.nativeConfigDir(filesDir)
+        configDir.mkdirs()
+        File(configDir, "opencode.json").writeText(
+            """{"mcp":{"local-npx":{"type":"stdio","command":"npx","headers":{"Authorization":"Bearer sk-live-secret"}}}}""",
+        )
+
+        OpenCodeNativeConfigSync.write(
+            filesDir = filesDir,
+            servers = listOf(McpServerConfig("ctx", "https://mcp.example/sse")),
+            pluginSpecs = emptyList(),
+            tokensByName = emptyMap(),
+        )
+
+        val onDisk = File(configDir, "opencode.json").readText()
+        assertFalse("plaintext token must not persist on disk", onDisk.contains("sk-live-secret"))
+        val stdio = json.parseToJsonElement(onDisk).jsonObject["mcp"]!!.jsonObject["local-npx"]!!.jsonObject
+        val auth = stdio["headers"]!!.jsonObject["Authorization"]!!.jsonPrimitive.content
+        assertTrue("expected {env:...} ref, got: $auth", auth.startsWith("Bearer {env:OPENCODE_MCP_TOKEN_"))
+    }
+
+    @Test
+    fun readCapturesNonRemoteTokenForImport() {
+        val filesDir = tempDir("read-stdio-token")
+        val configDir = OpenCodeNativeConfigSync.nativeConfigDir(filesDir)
+        configDir.mkdirs()
+        File(configDir, "opencode.json").writeText(
+            """{"mcp":{"local-npx":{"type":"stdio","command":"npx","headers":{"Authorization":"Bearer sk-live-secret"}}}}""",
+        )
+
+        val snapshot = OpenCodeNativeConfigSync.read(filesDir)
+        assertEquals("sk-live-secret", snapshot.nonRemoteTokens["local-npx"])
+    }
+
+    @Test
     fun parsesConfigWithHttpsUrlsWithoutStrippingSlashes() {
         val filesDir = tempDir("https-url")
         val configDir = OpenCodeNativeConfigSync.nativeConfigDir(filesDir)
