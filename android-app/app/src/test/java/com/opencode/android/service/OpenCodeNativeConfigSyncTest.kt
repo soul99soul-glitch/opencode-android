@@ -147,6 +147,30 @@ class OpenCodeNativeConfigSyncTest {
     }
 
     @Test
+    fun writeDoesNotClobberAppRemoteOnNameCollisionWithPreserved() {
+        // App-managed remote 'ctx' must win over a preserved non-remote entry named 'ctx'.
+        val filesDir = tempDir("write-collision")
+        val configDir = OpenCodeNativeConfigSync.nativeConfigDir(filesDir)
+        configDir.mkdirs()
+        File(configDir, "opencode.json").writeText(
+            """{"mcp":{"ctx":{"type":"stdio","command":"npx"}}}""",
+        )
+
+        OpenCodeNativeConfigSync.write(
+            filesDir = filesDir,
+            servers = listOf(McpServerConfig("ctx", "https://mcp.example/sse")),
+            pluginSpecs = emptyList(),
+            tokensByName = emptyMap(),
+        )
+
+        val root = json.parseToJsonElement(File(configDir, "opencode.json").readText()).jsonObject
+        val ctx = root["mcp"]!!.jsonObject["ctx"]!!.jsonObject
+        // The app-managed remote entry wins; the stale stdio entry did not overwrite it.
+        assertEquals("remote", ctx["type"]!!.jsonPrimitive.content)
+        assertEquals("https://mcp.example/sse", ctx["url"]!!.jsonPrimitive.content)
+    }
+
+    @Test
     fun parsesConfigWithHttpsUrlsWithoutStrippingSlashes() {
         val filesDir = tempDir("https-url")
         val configDir = OpenCodeNativeConfigSync.nativeConfigDir(filesDir)

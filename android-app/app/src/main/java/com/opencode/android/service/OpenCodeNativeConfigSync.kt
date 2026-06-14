@@ -130,8 +130,13 @@ object OpenCodeNativeConfigSync {
                             }
                         }
                     }
-                    // Append preserved non-remote entries verbatim.
-                    preservedServers.forEach { (name, entry) -> put(name, entry) }
+                    // Append preserved non-remote entries verbatim, but never overwrite an
+                    // app-managed remote server written above (a name collision would clobber
+                    // the user's configured remote with a stale stdio entry).
+                    val appManagedNames = validServers.map { it.name.trim() }.toSet()
+                    preservedServers
+                        .filter { (name, _) -> name !in appManagedNames }
+                        .forEach { (name, entry) -> put(name, entry) }
                 }
             }
             if (validPlugins.isNotEmpty()) {
