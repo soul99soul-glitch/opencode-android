@@ -65,12 +65,40 @@ object SafTreeSync {
         return sb.toString()
     }
 
-    private fun hashFile(file: File): String = hashBytes(file.readBytes())
+    /** Streaming SHA-256 of a local file — O(1) memory regardless of file size. */
+    private fun hashFile(file: File): String? = runCatching {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(HASH_BUF)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        toHex(md.digest())
+    }.getOrNull()
 
+    /** Streaming SHA-256 of a remote document — O(1) memory regardless of file size. */
     private fun hashRemote(context: Context, doc: DocumentFile): String? =
         runCatching {
-            context.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }?.let(::hashBytes)
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            context.contentResolver.openInputStream(doc.uri)?.use { input ->
+                val buf = ByteArray(HASH_BUF)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            } ?: return@runCatching null
+            toHex(md.digest())
         }.getOrNull()
+
+    private fun toHex(bytes: ByteArray): String {
+        val sb = StringBuilder(bytes.size * 2)
+        for (b in bytes) sb.append(HEX[b.toInt() ushr 4 and 0x0F]).append(HEX[b.toInt() and 0x0F])
+        return sb.toString()
+    }
 
     /** Upload gate: copy local→remote when lengths differ or content hashes differ. Falls
      *  back to copying when the remote hash can't be read (to be safe, mirrors the download
@@ -78,12 +106,13 @@ object SafTreeSync {
     private fun shouldUploadFile(context: Context, local: File, remote: DocumentFile): Boolean {
         val localLength = local.length()
         if (localLength != remote.length()) return true
-        val localHash = runCatching { hashFile(local) }.getOrNull() ?: return true
+        val localHash = hashFile(local) ?: return true
         val remoteHash = hashRemote(context, remote) ?: return true
         return shouldCopyFile(localLength, localHash, remoteLength = localLength, remoteHash = remoteHash)
     }
 
     private val HEX = "0123456789abcdef".toCharArray()
+    private const val HASH_BUF = 64 * 1024
 
     private fun copyFile(context: Context, source: DocumentFile, target: File) {
         target.parentFile?.mkdirs()
@@ -91,7 +120,7 @@ object SafTreeSync {
         // Content-based skip: only avoid the copy when length AND hash match. mtime alone is
         // unreliable on many SAF providers (returns 0 or stale), so it is no longer the gate.
         if (target.exists() && target.length() == sourceLength) {
-            val localHash = runCatching { hashFile(target) }.getOrNull()
+            val localHash = hashFile(target)
             val remoteHash = hashRemote(context, source)
             if (localHash != null && shouldCopyFile(target.length(), localHash, sourceLength, remoteHash).not()) {
                 return
