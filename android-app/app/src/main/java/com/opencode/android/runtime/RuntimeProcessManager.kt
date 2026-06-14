@@ -281,16 +281,28 @@ class RuntimeProcessManager(private val context: Context) {
 
     private fun isHealthy(port: Int, serverPassword: String): Boolean =
         runCatching {
-            val url = URL("http://127.0.0.1:$port/global/health")
-            val conn = url.openConnection() as HttpURLConnection
-            conn.requestMethod = "GET"
-            basicAuthHeader(serverPassword)?.let { conn.setRequestProperty("Authorization", it) }
-            conn.connectTimeout = 1000
-            conn.readTimeout = 1000
-            val code = conn.responseCode
-            conn.disconnect()
-            code == 200
+            val auth = basicAuthHeader(serverPassword)
+            // /global/health returns 200 even when DNS/config is broken, so it alone is not a
+            // real readiness signal. Require a 2xx on an authenticated providers probe too.
+            val healthCode = httpGet("http://127.0.0.1:$port/global/health", auth)
+            if (healthCode != 200) return@runCatching false
+            val providersCode = httpGet("http://127.0.0.1:$port/config/providers", auth)
+            RuntimeReadiness.isRuntimeReady(healthCode, providersCode)
         }.getOrDefault(false)
+
+    private fun httpGet(urlString: String, authHeader: String?): Int? = runCatching {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 1000
+            readTimeout = 1000
+            authHeader?.let { setRequestProperty("Authorization", it) }
+        }
+        try {
+            conn.responseCode
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
 
     private fun basicAuthHeader(serverPassword: String): String? {
         if (serverPassword.isBlank()) return null

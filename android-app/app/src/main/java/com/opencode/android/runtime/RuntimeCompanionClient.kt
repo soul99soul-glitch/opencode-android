@@ -205,20 +205,27 @@ class RuntimeCompanionClient(context: Context) {
     }
 
     private fun isHealthy(port: Int, authHeader: String?): Boolean {
-        val conn = (URL("http://127.0.0.1:$port/global/health").openConnection() as HttpURLConnection).apply {
+        // /global/health returns 200 even when DNS/config is broken, so require a 2xx on an
+        // authenticated providers probe too — distinguishes "process alive" from "usable".
+        val healthCode = httpGet("http://127.0.0.1:$port/global/health", authHeader) ?: return false
+        if (healthCode != 200) return false
+        val providersCode = httpGet("http://127.0.0.1:$port/config/providers", authHeader)
+        return RuntimeReadiness.isRuntimeReady(healthCode, providersCode)
+    }
+
+    private fun httpGet(urlString: String, authHeader: String?): Int? = runCatching {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 1000
             readTimeout = 1000
             authHeader?.let { setRequestProperty("Authorization", it) }
         }
-        return try {
-            conn.responseCode == 200
-        } catch (_: Exception) {
-            false
+        try {
+            conn.responseCode
         } finally {
             conn.disconnect()
         }
-    }
+    }.getOrNull()
 
     private fun basicAuthHeader(serverPassword: String): String? {
         if (serverPassword.isBlank()) return null
