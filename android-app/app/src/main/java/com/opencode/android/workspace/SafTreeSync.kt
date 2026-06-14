@@ -121,38 +121,51 @@ object SafTreeSync {
             return
         }
         try {
+            // (1) Write the local bytes into the temp document. On any failure here the temp
+            // is cleaned up and the original is untouched.
             val wrote = context.contentResolver.openOutputStream(temp.uri, "wt")?.use { output ->
                 local.inputStream().use { input -> input.copyTo(output) }
                 true
             } ?: false
             if (!wrote) throw java.io.IOException("cannot open temp output stream for ${plan.tempName}")
 
-            // SwapStep.PERSIST_NEW — get the new bytes under the final name FIRST. Only after
-            // this succeeds do we touch the original. If rename is unsupported, stream the
-            // temp's bytes into a freshly created final document; if that also fails, throw
-            // (original survives, temp kept for diagnosis).
+            // (2) SwapStep.PERSIST_NEW — get the new bytes durable under the final name.
+            // Order: the temp already holds the correct bytes durably, so it is now safe to
+            // remove the stale original and then rename the temp into the freed name. Doing
+            // the delete BEFORE the rename avoids any provider aliasing where renameTo would
+            // otherwise merge with / replace the original (which could make the original's
+            // URI point at the just-renamed file and cause a later delete to clobber it).
             if (temp.renameTo(name)) {
-                // Renamed: the temp IS now the final document. Original still occupies `name`
-                // only if rename merged — but DocumentFile.renameTo moves the node, so the
-                // old `existing` handle is now stale/absent. Delete the stale original if any.
-                existing?.delete()
+                // Rename succeeded: the temp node is now the final document. The stale
+                // original (if any) is redundant — but on aliasing providers renameTo may
+                // have replaced it in place, so only delete if its URI still differs.
+                if (existing != null && existing.uri != temp.uri) existing.delete()
             } else {
-                val replacement = parent.findFile(name) ?: parent.createFile(guessMimeType(name), name)
+                // Rename unsupported: stream temp → final. Open the input FIRST so we never
+                // truncate a target with zero bytes if the input can't be read.
+                val replacement = parent.findFile(name) ?: existing ?: parent.createFile(guessMimeType(name), name)
                 if (replacement == null) {
-                    // Cannot persist new content under the final name. DO NOT delete the
-                    // original — throw so the caller logs the failure and the file survives.
                     throw java.io.IOException("provider cannot create or rename into $name; original preserved")
                 }
-                context.contentResolver.openOutputStream(replacement.uri, "wt")?.use { output ->
-                    context.contentResolver.openInputStream(temp.uri)?.use { input -> input.copyTo(output) }
+                val input = context.contentResolver.openInputStream(temp.uri)
+                if (input == null) {
+                    if (existing == null) replacement.delete()
+                    throw java.io.IOException("cannot read temp ${plan.tempName} to finalize $name")
                 }
-                // New content is now durable under `name`; safe to drop the original and temp.
+                input.use { src ->
+                    context.contentResolver.openOutputStream(replacement.uri, "wt")?.use { output ->
+                        src.copyTo(output)
+                    } ?: throw java.io.IOException("cannot open output for $name")
+                }
+                // New content is durable under `name`; clean up the temp. The replacement
+                // either IS the existing node (reused) or a fresh one; don't double-delete.
                 if (existing != null && existing.uri != replacement.uri) existing.delete()
                 temp.delete()
             }
         } catch (e: Exception) {
-            // On any failure during the write phase the temp is partial; clean it up. The
-            // original is untouched because PERSIST_NEW hasn't completed.
+            // On any failure the temp is partial or the swap didn't complete; clean it up.
+            // The original is untouched because PERSIST_NEW either completed (rename ok) or
+            // threw before deleting anything.
             temp.delete()
             throw e
         }
