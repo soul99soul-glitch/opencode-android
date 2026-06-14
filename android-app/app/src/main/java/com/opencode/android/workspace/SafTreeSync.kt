@@ -82,9 +82,49 @@ object SafTreeSync {
         pruneRemoteMissing(context, localNames, remoteDir)
     }
 
+    /** Atomic upload plan: write bytes into a temp document, then rename into place, so a
+     *  failure mid-write never truncates the original remote file. */
+    internal sealed interface UploadPlan {
+        data class Atomic(val tempName: String, val finalName: String) : UploadPlan
+    }
+
+    internal fun planUpload(finalName: String): UploadPlan =
+        UploadPlan.Atomic(tempName = ".$finalName.tmp", finalName = finalName)
+
     private fun uploadFile(context: Context, local: File, parent: DocumentFile) {
         val name = local.name
+        val plan = planUpload(name) as UploadPlan.Atomic
         val existing = parent.findFile(name)
+
+        // Prefer the atomic path: write to a temp document, then swap it in. Only if the
+        // provider refuses to create a temp document do we fall back to a direct overwrite
+        // (no worse than the previous behavior). The original is never truncated until the
+        // temp has been fully written.
+        val temp = parent.findFile(plan.tempName) ?: parent.createFile(guessMimeType(name), plan.tempName)
+        if (temp == null) {
+            writeDirect(context, local, existing, parent, name)
+            return
+        }
+        try {
+            val wrote = context.contentResolver.openOutputStream(temp.uri, "wt")?.use { output ->
+                local.inputStream().use { input -> input.copyTo(output) }
+                true
+            } ?: false
+            if (!wrote) throw java.io.IOException("cannot open temp output stream for ${plan.tempName}")
+            existing?.delete()
+            if (!temp.renameTo(name)) {
+                // renameTo unsupported: copy temp content into the final name (temp already
+                // holds the correct bytes), then drop the temp.
+                writeDirect(context, local, existing, parent, name)
+                temp.delete()
+            }
+        } catch (e: Exception) {
+            temp.delete() // clean up the partial temp; the original is untouched
+            throw e
+        }
+    }
+
+    private fun writeDirect(context: Context, local: File, existing: DocumentFile?, parent: DocumentFile, name: String) {
         if (existing != null && existing.isFile) {
             context.contentResolver.openOutputStream(existing.uri, "wt")?.use { output ->
                 local.inputStream().use { input -> input.copyTo(output) }

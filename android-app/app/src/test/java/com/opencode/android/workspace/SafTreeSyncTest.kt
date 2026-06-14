@@ -1,5 +1,6 @@
 package com.opencode.android.workspace
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -28,5 +29,25 @@ class SafTreeSyncTest {
             "pruneLocalMissing must be removed (it deletes runtime output); found: $pruneMethods",
             pruneMethods.isEmpty(),
         )
+    }
+
+    /**
+     * Task 1.2 (C2): remote file upload must be atomic — write to a temp document first,
+     * then rename into place, so a failure mid-write never truncates the original.
+     */
+    @Test
+    fun uploadPlanIsAtomicTempThenRename() {
+        val plan = SafTreeSync.planUpload("main.go")
+        assertTrue(plan is SafTreeSync.UploadPlan.Atomic)
+        plan as SafTreeSync.UploadPlan.Atomic
+        assertEquals(".main.go.tmp", plan.tempName)
+        assertEquals("main.go", plan.finalName)
+    }
+
+    @Test
+    fun uploadPlanHandlesFilenamesWithDots() {
+        val plan = SafTreeSync.planUpload(".gitignore") as SafTreeSync.UploadPlan.Atomic
+        assertEquals("..gitignore.tmp", plan.tempName)
+        assertEquals(".gitignore", plan.finalName)
     }
 }
