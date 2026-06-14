@@ -411,7 +411,10 @@ class RuntimeProcessManager(private val context: Context) {
     }
 
     private fun flushSafBridgeSyncBlocking() {
-        SafBridgeSync.cancelScheduledSync()
+        // Interrupt any running sync-up and cancel the scheduled one BEFORE submitting the
+        // final flush. Otherwise the final sync-up queues behind the running one on the
+        // single-thread executor, hits the 5s timeout, and gets interrupt()ed mid-write.
+        SafBridgeSync.cancelAll()
         val treeUri = activeTreeUri ?: return
         val bridgeDir = activeBridgeDir ?: return
         runCatching { SafBridgeSync.syncUp(context, bridgeDir, treeUri, timeoutMillis = 5_000L) }
