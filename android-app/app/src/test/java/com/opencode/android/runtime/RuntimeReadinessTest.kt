@@ -20,11 +20,21 @@ class RuntimeReadinessTest {
     }
 
     @Test
-    fun notReadyWhenProvidersProbeFailed() {
-        // providers returned an error → not ready (was the C6 gap: health 200 alone adopted a
-        // runtime whose DNS/config was broken)
+    fun notReadyWhenProvidersServerErrored() {
+        // 5xx = the providers endpoint itself is broken → not ready (the C6 gap this fixes)
         assertFalse(RuntimeReadiness.isRuntimeReady(200, 500))
-        assertFalse(RuntimeReadiness.isRuntimeReady(200, 401))
-        assertFalse(RuntimeReadiness.isRuntimeReady(200, null))
+        assertFalse(RuntimeReadiness.isRuntimeReady(200, 503))
+    }
+
+    @Test
+    fun readyWhenProvidersProbeInconclusive() {
+        // 404/405 = older runtime without /config/providers → trust health (no regression)
+        assertTrue(RuntimeReadiness.isRuntimeReady(200, 404))
+        assertTrue(RuntimeReadiness.isRuntimeReady(200, 405))
+        // 401/403 = auth not configured on this probe → trust health
+        assertTrue(RuntimeReadiness.isRuntimeReady(200, 401))
+        assertTrue(RuntimeReadiness.isRuntimeReady(200, 403))
+        // null = providers probe couldn't connect → trust health (avoids bricking on a flaky probe)
+        assertTrue(RuntimeReadiness.isRuntimeReady(200, null))
     }
 }

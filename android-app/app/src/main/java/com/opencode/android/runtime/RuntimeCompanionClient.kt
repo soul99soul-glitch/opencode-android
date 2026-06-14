@@ -216,8 +216,9 @@ class RuntimeCompanionClient(context: Context) {
     private fun httpGet(urlString: String, authHeader: String?): Int? = runCatching {
         val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 1000
-            readTimeout = 1000
+            // Local loopback probe; keep tight so worst-case startup stays bounded.
+            connectTimeout = 500
+            readTimeout = 500
             authHeader?.let { setRequestProperty("Authorization", it) }
         }
         try {

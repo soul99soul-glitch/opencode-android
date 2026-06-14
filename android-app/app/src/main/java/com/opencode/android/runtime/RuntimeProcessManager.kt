@@ -293,8 +293,10 @@ class RuntimeProcessManager(private val context: Context) {
     private fun httpGet(urlString: String, authHeader: String?): Int? = runCatching {
         val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 1000
-            readTimeout = 1000
+            // Local loopback probe; keep tight so the readiness loop's 500ms cadence holds and
+            // worst-case startup doesn't balloon (two probes/attempt × 30 attempts).
+            connectTimeout = 500
+            readTimeout = 500
             authHeader?.let { setRequestProperty("Authorization", it) }
         }
         try {
