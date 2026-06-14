@@ -148,6 +148,7 @@
     <string name="sessions_action_retry">Retry</string>
     <string name="sessions_error_label">Error</string>
     <string name="sessions_error_local_failed">Local runtime failed to start</string>
+    <string name="sessions_error_delete_failed">Couldn\'t delete session</string>
 
     <!-- Relative time -->
     <string name="time_just_now">just now</string>

@@ -351,7 +351,13 @@ fun SessionsScreen(onSessionClick: (String, String?) -> Unit, onSettingsClick: (
                                                 val api = OpenCodeApi(prefs.activeEndpoint.first())
                                                 try {
                                                     api.deleteSession(session.id)
-                                                    sessions = sessions.filter { it.id != session.id }
+                                                        .onSuccess {
+                                                            sessions = sessions.filter { it.id != session.id }
+                                                            sessionPreviews = sessionPreviews.filterKeys { it != session.id }
+                                                        }
+                                                        .onFailure {
+                                                            error = it.message ?: context.getString(R.string.sessions_error_delete_failed)
+                                                        }
                                                 } finally {
                                                     api.close()
                                                 }
