@@ -93,6 +93,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -773,13 +774,18 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
     LaunchedEffect(sessionId) {
         prefs.activeEndpoint.flatMapLatest { endpoint ->
             val api = OpenCodeApi(endpoint)
+            // Track retries per-outage (not per-session): retryWhen's built-in attempt
+            // counter never resets on a successful emission, so a long-lived session with
+            // intermittent healthy drops would eventually exhaust the cap permanently.
+            var sseRetryAttempts = 0
             api.sessionEvents()
-                .retryWhen { cause, attempt ->
+                .onEach { sseRetryAttempts = 0 }
+                .retryWhen { cause, _ ->
                     if (endpoint.mode == ConnectionMode.LOCAL_BUNDLED && cause.isLocalRuntimeConnectFailure()) {
                         restartLocalRuntimeForRetry(cause)
                     }
                     val decision = com.opencode.android.ui.screen.chat.decideSseRetry(
-                        attempt = attempt.toInt(),
+                        attempt = sseRetryAttempts++,
                         isLocalBundled = endpoint.mode == ConnectionMode.LOCAL_BUNDLED,
                     )
                     if (!decision.shouldRetry) {
