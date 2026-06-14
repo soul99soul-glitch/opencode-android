@@ -168,9 +168,12 @@ class OpenCodeApi private constructor(
         client.get("$baseUrl/skill")
     }
 
-    suspend fun deleteSession(sessionId: String): Result<HttpResponse> = runCatching {
+    suspend fun deleteSession(sessionId: String): Result<Unit> = runCatching {
         ensureCleartextAllowed()
-        client.delete("$baseUrl/session/$sessionId")
+        val response = client.delete("$baseUrl/session/$sessionId")
+        // Drain the body so the connection returns to the pool (default 5/host; without
+        // draining, deleting several sessions saturates the pool and stalls other calls).
+        runCatching { response.bodyAsText() }
     }
 
     suspend fun createSession(title: String? = null): Result<Session> = safeRequest {
