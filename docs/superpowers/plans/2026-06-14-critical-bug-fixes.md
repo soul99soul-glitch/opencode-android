@@ -1071,3 +1071,42 @@ The reviewer's output is returned to the main session; Critical/Important issues
 **Type consistency:** `SseTextAggregator` API is consistent across its definition and its `ChatScreen` wire-up. `UploadPlan`/`planUpload` consistent. `decideSseRetry`/`SseRetryDecision` consistent. `parseListeningInodePublic` exposed as `internal`.
 
 **Out-of-scope risks acknowledged:** I10 (20s abort), I11 (enrichSessions N+1), I14 (cleartext .local), M-series — these are documented as not addressed to avoid UX/networking regressions; they should be tracked in a follow-up issue.
+
+---
+
+## Execution Follow-up Log (2026-06-14)
+
+### Deferred (reverted) — Task 4.2: Scrub plaintext bearer tokens from opencode.json
+
+**Status:** REVERTED. The on-disk scrub (commit 51d8c491, reverted in fa14e1d0) introduced a
+**functional regression (C1)**: the scrubbed `{env:OPENCODE_MCP_TOKEN_<NAME>}` reference for a
+non-remote (stdio/sse/http) MCP server is **unresolvable at runtime** because:
+
+- `parseMcpSection` skips non-remote entries → they never enter `localMcpServers`.
+- `OpenCodeService.withMcpAndPlugins` builds `config.mcpServers` exclusively from `localMcpServers`.
+- `RuntimeLaunchEnv.build` only injects token env vars for `config.mcpServers`.
+
+So removing the secret from disk silently **broke authentication** for every agent-configured
+stdio/sse MCP server with a bearer token. This violates the red line ("happy path must remain
+identical"). Task 4.1 (preserve non-remote servers) is KEPT and is correct.
+
+**Original C6 (plaintext token on disk) remains unfixed.** To complete Task 4.2 safely, the
+env-injection path must first be extended to cover non-remote MCP tokens:
+
+1. Track non-remote server names in prefs (or read them from opencode.json at start), OR
+2. Extend `RuntimeLaunchEnv.build` to accept an `extraTokenEnvs: Map<String,String>` populated
+   from the secure store for every stored MCP token name, OR
+3. Have `OpenCodeService` read `OpenCodeNativeConfigSync.read(filesDir).nonRemoteTokens` and pass
+   each through `setMcpToken` (already done in the reverted commit) AND inject the env var.
+
+The capture/scrub helpers (scrubAuthorization, collectNonRemoteTokens, nonRemoteTokens) in the
+reverted commit are pure and tested; they can be re-landed once the env-injection side is added.
+**Do not re-land the scrub without the env-injection change — it breaks stdio MCP auth.**
+
+### Minor (from per-task reviews, tracked, not blocking)
+- M-1.1: SafTreeSyncTest.syncDownDoesNotExposeLocalPruning is name-based, not behavior-based.
+- M-1.3: per-pass hash memoization not added (correctness fine; perf only on huge repos).
+- M-2.1: SseTextAggregator referenced by fully-qualified name in ChatScreen (cosmetic).
+- M-2.3/2.4: bodyAsText-on-throw drain gap (matches existing codebase pattern; bodyAsText closes).
+- M-3.2: clear() in stopProcessBlocking not wrapped in runCatching (pre-existing; File.delete can't throw).
+- M-4.1: typeless MCP entries (no `type` field) are not preserved; mirrors parseMcpSection bias.
