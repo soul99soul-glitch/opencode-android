@@ -353,6 +353,18 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
     var sseHasText by remember(sessionId) { mutableStateOf(false) }
     var sseHasReasoning by remember(sessionId) { mutableStateOf(false) }
 
+    // Workspace identity captured when the chat was opened. A failed-send retry
+    // restarts the runtime with THIS workspace rather than the live prefs one,
+    // so a workspace switch mid-chat can't invalidate the current sessionId
+    // (whose history belongs to the original workspace) and erase it.
+    var sessionWorkspace by remember(sessionId) {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
+    LaunchedEffect(sessionId) {
+        val local = prefs.localProfile.first()
+        sessionWorkspace = local.workspacePath to local.workspaceTreeUri
+    }
+
     fun markAgentActivity(now: Long = System.currentTimeMillis()) {
         lastAgentActivityAt = now
         statusClock = now
@@ -476,10 +488,17 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
         val provider = prefs.localProviderProfile.first()
         val providerApiKey = if (provider.hasApiKey) prefs.getLocalProviderApiKey(provider.presetId) else ""
         val serverPassword = prefs.getOrCreateLocalServerPassword()
+        // Restart with the workspace this session was opened under, not the
+        // current prefs one. If the user switched workspace mid-chat, the live
+        // prefs workspace would make the current sessionId invalid and erase
+        // its history. sessionWorkspace is captured in a LaunchedEffect at
+        // chat-open; if it hasn't resolved yet (first ms), fall back to live.
+        val (workspaceName, workspaceTreeUri) = sessionWorkspace
+            ?: (local.workspacePath to local.workspaceTreeUri)
         return runtimeClient.restartAndAwaitReady(
             port = local.bundledPort,
-            workspaceName = local.workspacePath,
-            workspaceTreeUri = local.workspaceTreeUri,
+            workspaceName = workspaceName,
+            workspaceTreeUri = workspaceTreeUri,
             providerProfile = provider,
             providerApiKey = providerApiKey,
             serverPassword = serverPassword,
