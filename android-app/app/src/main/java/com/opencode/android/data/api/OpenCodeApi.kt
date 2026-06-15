@@ -267,7 +267,14 @@ class OpenCodeApi private constructor(
                 throw Exception("Server returned HTML (${response.status.value})")
             }
             if (raw.isBlank()) {
-                if (allowAsyncLocalClose && isLoopbackEndpoint()) {
+                // A 204 No Content is a legitimate "accepted, no body" signal
+                // from a local async runtime — treat it as AcceptedAsync.
+                // A 200 with an empty body, however, is a real runtime error
+                // (the runtime crashed mid-write); surfacing it previously
+                // returned AcceptedAsync and hung chat silently.
+                if (response.status.value == 204 &&
+                    allowAsyncLocalClose && isLoopbackEndpoint()
+                ) {
                     return@runCatching PromptSendResult.AcceptedAsync
                 }
                 throw Exception("Server returned empty response (${response.status.value})")
@@ -409,13 +416,16 @@ class OpenCodeApi private constructor(
                 val text = listOfNotNull(current.message, current::class.simpleName)
                     .joinToString(" ")
                     .lowercase()
+                // Markers here must be specific to truncation. Generic markers
+                // like "expected" or "serializationexception" match *any*
+                // serialization failure (e.g. a wrong-typed field on a complete
+                // body), which used to silently classify genuine parse errors as
+                // "local async accepted" and hang chat with no error.
                 if (
                     "unexpected json token" in text ||
                     "unexpected end" in text ||
                     "end of input" in text ||
-                    "eof" in text ||
-                    "expected" in text ||
-                    "serializationexception" in text
+                    "eof" in text
                 ) {
                     return true
                 }

@@ -106,6 +106,28 @@ class OpenCodeApiSendPromptTest {
     }
 
     @Test
+    fun sendPromptRejectsBlank200EvenWhenAsyncLocalCloseAllowed() = runBlocking {
+        // I2 (Task 5.1): a clean HTTP 200 with an empty body is a real runtime
+        // error (the runtime crashed mid-write), not an async-accept signal.
+        // Only 204 (No Content) legitimately means "accepted, no body".
+        // Previously this returned AcceptedAsync and chat hung silently.
+        withOneShotHttpServer(status = 200, body = "") { port ->
+            val api = api(port)
+            try {
+                val result = api.sendPrompt(
+                    sessionId = "s1",
+                    parts = listOf(PromptPart(text = "hi")),
+                    allowAsyncLocalClose = true,
+                )
+
+                assertTrue("blank 200 must surface as a failure, not AcceptedAsync", result.isFailure)
+            } finally {
+                api.close()
+            }
+        }
+    }
+
+    @Test
     fun sendPromptDoesNotSwallowHttpErrors() = runBlocking {
         withOneShotHttpServer(
             status = 401,
