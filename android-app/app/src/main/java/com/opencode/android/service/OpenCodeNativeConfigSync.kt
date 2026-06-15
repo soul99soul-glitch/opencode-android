@@ -37,6 +37,10 @@ object OpenCodeNativeConfigSync {
         val mcpServers: List<ImportedMcpServer> = emptyList(),
         val plugins: List<String> = emptyList(),
         val defaultPluginPackagePresent: Boolean = false,
+        /** True when at least one native opencode config file exists. When false, the agent
+         *  may be mid-update (file rotated/absent); agent-source MCP servers are preserved
+         *  rather than treated as intentionally deleted. */
+        val nativeFilePresent: Boolean = true,
     )
 
     data class ImportedMcpServer(
@@ -52,11 +56,14 @@ object OpenCodeNativeConfigSync {
         val mcpByName = linkedMapOf<String, ImportedMcpServer>()
         val plugins = linkedSetOf<String>()
 
+        var nativeFilePresent = false
         CONFIG_FILENAMES.forEach { filename ->
             val file = File(nativeConfigDir(filesDir), filename)
             if (!file.exists()) return@forEach
+            nativeFilePresent = true
             val allowComments = filename.endsWith(".jsonc")
-            val root = runCatching { parseRoot(file.readText(), allowComments) }.getOrNull() ?: return@forEach
+            val root = runCatching { parseRoot(file.readText(), allowComments) }.getOrNull()
+            if (root == null) return@forEach
             parseMcpSection(root).forEach { entry -> mcpByName[entry.name] = entry }
             parsePluginSection(root).forEach { plugins.add(it) }
         }
@@ -68,6 +75,7 @@ object OpenCodeNativeConfigSync {
             mcpServers = mcpByName.values.toList(),
             plugins = plugins.toList(),
             defaultPluginPackagePresent = hasDefaultPluginPackage(filesDir),
+            nativeFilePresent = nativeFilePresent,
         )
     }
 
@@ -164,7 +172,12 @@ object OpenCodeNativeConfigSync {
             .associateBy { it.name }
             .toMutableMap()
         val mergedServers = linkedMapOf<String, McpServerConfig>()
-        mergedServers.putAll(appServers)
+        val retainedCurrentServers = if (snapshot.nativeFilePresent) {
+            currentServers.filter { it.source != McpConfigSource.AGENT }
+        } else {
+            currentServers
+        }
+        mergedServers.putAll(retainedCurrentServers.associateBy { it.name })
 
         snapshot.mcpServers.forEach { native ->
             if (native.name in appServers) return@forEach

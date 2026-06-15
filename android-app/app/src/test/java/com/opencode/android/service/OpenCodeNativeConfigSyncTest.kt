@@ -88,6 +88,36 @@ class OpenCodeNativeConfigSyncTest {
     }
 
     @Test
+    fun mergePreservesAgentMcpWhenNativeFileAbsent() {
+        // I6: if opencode.json is momentarily missing (agent mid-update), agent-source MCP
+        // servers must NOT be dropped — the empty snapshot means "no information", not "deleted".
+        val current = listOf(
+            McpServerConfig("agent-mcp", "https://agent.example/mcp", source = McpConfigSource.AGENT),
+            McpServerConfig("app-mcp", "https://app.example/mcp", source = McpConfigSource.APP),
+        )
+        val result = OpenCodeNativeConfigSync.mergeIntoPrefs(
+            currentServers = current,
+            currentPluginText = "",
+            currentDefaultPlugins = false,
+            currentAgentPlugins = emptySet(),
+            snapshot = OpenCodeNativeConfigSync.NativeSnapshot(nativeFilePresent = false),
+        )
+
+        assertFalse(result.changed)
+        assertEquals(2, result.servers.size)
+        assertTrue(result.servers.any { it.name == "agent-mcp" && it.source == McpConfigSource.AGENT })
+        assertTrue(result.servers.any { it.name == "app-mcp" })
+    }
+
+    @Test
+    fun readReportsNativeFilePresentFalseWhenNoConfigExists() {
+        val filesDir = tempDir("no-config")
+        // No opencode.json / config.json / opencode.jsonc written.
+        val snapshot = OpenCodeNativeConfigSync.read(filesDir)
+        assertFalse(snapshot.nativeFilePresent)
+    }
+
+    @Test
     fun readsBearerEnvRefWithoutRegexCrash() {
         val filesDir = tempDir("env-ref")
         val configDir = OpenCodeNativeConfigSync.nativeConfigDir(filesDir)
