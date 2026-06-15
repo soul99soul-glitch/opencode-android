@@ -555,12 +555,15 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
     fun sendQuestionAnswer(answer: String) {
         val trimmed = answer.trim()
         if (trimmed.isBlank()) return
+        // Capture the originating agent BEFORE clearing pendingQuestion, so the
+        // answer routes back to the subagent that asked (not always orchestrator).
+        val questionAgent = pendingQuestion?.originatingAgent
         pendingQuestion = null
         isSending = true
         markAgentActivity()
         resetStreamBuffers()
 
-        val sendAgent = selectedAgent ?: "orchestrator"
+        val sendAgent = questionAgent ?: selectedAgent ?: "orchestrator"
         val parts = listOf(PromptPart(type = "text", text = trimmed))
         chatState.onLocalSend(
             now = System.currentTimeMillis(),

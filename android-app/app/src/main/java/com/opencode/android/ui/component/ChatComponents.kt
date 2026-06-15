@@ -61,6 +61,13 @@ data class QuestionPrompt(
     val title: String,
     val subtitle: String = "",
     val options: List<QuestionOption> = emptyList(),
+    /**
+     * The agent that originated this question (usually a subagent via the
+     * `task` tool). When non-null, the answer is routed back to this agent
+     * instead of always falling back to the orchestrator. May be null when the
+     * question came from the orchestrator itself.
+     */
+    val originatingAgent: String? = null,
 )
 
 @Composable
@@ -226,10 +233,11 @@ fun MessageBubble(
                                 Spacer(Modifier.height(6.dp))
                             }
                         }
-                        "tool", "tool-invocation", "tool-result" -> AssistantToolPart(part, onSubagentClick, onQuestionClick)
+                        "tool", "tool-invocation", "tool-result" -> AssistantToolPart(part, message.agent, onSubagentClick, onQuestionClick)
                         "question", "ask", "input", "choice" -> {
                             part.toQuestionPrompt()?.let { prompt ->
-                                QuestionRequestCard(prompt, onClick = { onQuestionClick?.invoke(prompt) })
+                                val withAgent = prompt.copy(originatingAgent = message.agent)
+                                QuestionRequestCard(withAgent, onClick = { onQuestionClick?.invoke(withAgent) })
                                 Spacer(Modifier.height(6.dp))
                             }
                         }
@@ -260,7 +268,7 @@ fun MessageBubble(
                     message.deferredParts
                         .filter { it.renderId !in renderedPartIds }
                         .filter { it.type == "tool" || it.type == "tool-invocation" || it.type == "tool-result" }
-                        .forEach { part -> AssistantToolPart(part, onSubagentClick, onQuestionClick) }
+                        .forEach { part -> AssistantToolPart(part, message.agent, onSubagentClick, onQuestionClick) }
                 }
             }
         }
@@ -270,12 +278,14 @@ fun MessageBubble(
 @Composable
 private fun AssistantToolPart(
     part: ChatDisplayPart,
+    messageAgent: String?,
     onSubagentClick: ((sessionId: String, agentName: String) -> Unit)?,
     onQuestionClick: ((QuestionPrompt) -> Unit)?,
 ) {
     if (part.isQuestionLike()) {
         part.toQuestionPrompt()?.let { prompt ->
-            QuestionRequestCard(prompt, onClick = { onQuestionClick?.invoke(prompt) })
+            val withAgent = prompt.copy(originatingAgent = messageAgent)
+            QuestionRequestCard(withAgent, onClick = { onQuestionClick?.invoke(withAgent) })
             Spacer(Modifier.height(3.dp))
             return
         }
