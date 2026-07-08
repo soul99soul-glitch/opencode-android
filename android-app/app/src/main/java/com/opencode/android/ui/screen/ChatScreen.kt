@@ -760,6 +760,7 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
             // Fetch configured providers
             api.fetchConfiguredProviders()
                 .onSuccess { providers = it }
+                .onFailure { errorMsg = (it.message ?: "").take(120) }
             // If no model from history, use defaults from settings
             if (selectedModel == null) {
                 val defProvider = prefs.defaultModelProvider.first()
@@ -792,6 +793,7 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
             // Fetch skills for / command autocomplete
             api.fetchSkills()
                 .onSuccess { skills = it }
+                .onFailure { android.util.Log.w("ChatScreen", "fetchSkills failed", it) }
         } finally {
             api.close()
             isLoading = false

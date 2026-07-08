@@ -97,6 +97,7 @@
     <string name="status_failed_load_workspaces">加载工作区失败</string>
     <string name="status_unavailable">不可用</string>
     <string name="status_no_configured_providers">暂无已配置的 Provider</string>
+    <string name="settings_load_failed">加载设置失败</string>
     <string name="status_linked_external_folder">已绑定外部文件夹</string>
 
     <!-- ============================================================ -->

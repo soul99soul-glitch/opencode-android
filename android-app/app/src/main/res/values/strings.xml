@@ -97,6 +97,7 @@
     <string name="status_failed_load_workspaces">Failed to load workspaces</string>
     <string name="status_unavailable">Unavailable</string>
     <string name="status_no_configured_providers">No configured providers</string>
+    <string name="settings_load_failed">Failed to load settings</string>
     <string name="status_linked_external_folder">External folder linked</string>
 
     <!-- ============================================================ -->

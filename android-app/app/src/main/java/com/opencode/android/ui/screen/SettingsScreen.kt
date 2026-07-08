@@ -127,6 +127,7 @@ fun SettingsScreen(onBack: () -> Unit, onDisconnect: () -> Unit) {
         mutableStateOf(localProfile.workspaceTreeUri)
     }
     var workspaceError by remember { mutableStateOf<String?>(null) }
+    var settingsLoadError by remember { mutableStateOf<String?>(null) }
     val pickExternalFolder = rememberSafFolderPicker(
         onSelected = { selection ->
             localWorkspaceDraft = sanitizeLocalWorkspaceName(selection.displayName)
@@ -565,6 +566,7 @@ fun SettingsScreen(onBack: () -> Unit, onDisconnect: () -> Unit) {
     // Load providers + agents from the active endpoint.
     LaunchedEffect(activeEndpoint?.identityKey) {
         val endpoint = activeEndpoint
+        settingsLoadError = null
         if (endpoint == null) {
             providers = emptyList()
             availableAgents = emptyList()
@@ -576,10 +578,14 @@ fun SettingsScreen(onBack: () -> Unit, onDisconnect: () -> Unit) {
         try {
             api.fetchConfiguredProviders()
                 .onSuccess { providers = it }
+                .onFailure { settingsLoadError = it.message ?: context.getString(R.string.settings_load_failed) }
             api.fetchAgents()
                 .onSuccess { all -> availableAgents = all.filter { it.mode == "primary" && !it.hidden } }
+                .onFailure { settingsLoadError = it.message ?: context.getString(R.string.settings_load_failed) }
             // Fetch health to populate OpenCode version in About section
-            api.health().onSuccess { openCodeVersion = it.version }
+            api.health()
+                .onSuccess { openCodeVersion = it.version }
+                .onFailure { settingsLoadError = it.message ?: context.getString(R.string.settings_load_failed) }
         } finally {
             api.close()
         }
@@ -903,7 +909,11 @@ fun SettingsScreen(onBack: () -> Unit, onDisconnect: () -> Unit) {
             Spacer(Modifier.height(22.dp))
             SectionHeader(stringResource(R.string.settings_section_provider))
             SettingsCard {
-                if (providers.isEmpty()) {
+                settingsLoadError?.let { err ->
+                    SettingsRow(stringResource(R.string.settings_label_status), err)
+                    if (providers.isNotEmpty()) Hairline()
+                }
+                if (providers.isEmpty() && settingsLoadError == null) {
                     SettingsRow(stringResource(R.string.settings_label_status), stringResource(R.string.status_no_configured_providers))
                 } else {
                     providers.forEachIndexed { index, provider ->
