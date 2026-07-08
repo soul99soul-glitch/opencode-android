@@ -52,11 +52,25 @@ class RuntimeProcessManager(private val context: Context) {
                 try {
                     SafBridgeSync.syncDown(context, resolved.treeUri!!, workspace, timeoutMillis = 10_000L)
                 } catch (e: Exception) {
-                    Log.w(
-                        "OpenCodeRuntime",
-                        "Initial SAF sync-down did not finish within 10s, starting runtime with partial bridge",
-                        e,
-                    )
+                    // Distinguish a lost/revoked SAF permission (SecurityException, possibly nested
+                    // in the cause chain) from a mere timeout. Both are tolerated — startup
+                    // continues with a partial bridge — but the message lets log readers tell a
+                    // fixable re-grant-permission case apart from a slow/large folder.
+                    var node: Throwable? = e
+                    var isPermissionLoss = false
+                    while (node != null) {
+                        if (node is SecurityException) {
+                            isPermissionLoss = true
+                            break
+                        }
+                        node = node.cause
+                    }
+                    val message = if (isPermissionLoss) {
+                        "SAF permission lost during initial sync-down, starting runtime with partial bridge"
+                    } else {
+                        "Initial SAF sync-down did not finish within 10s, starting runtime with partial bridge"
+                    }
+                    Log.w("OpenCodeRuntime", message, e)
                 }
                 // Continue syncing in the background after serve starts.
                 SafBridgeSync.syncDownAsync(context, resolved.treeUri!!, workspace)
