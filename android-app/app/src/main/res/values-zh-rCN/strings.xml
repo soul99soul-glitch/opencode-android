@@ -267,6 +267,8 @@
     <string name="mcp_field_name">名称</string>
     <string name="mcp_field_url_placeholder">https://mcp.example.com/sse</string>
     <string name="mcp_token_saved">Token：已保存（留空则不修改）</string>
+    <string name="mcp_token_will_clear">Token：将被清除</string>
+    <string name="mcp_token_undo_clear">撤销</string>
     <string name="mcp_token_placeholder">Bearer Token（选填）</string>
 
     <!-- Content descriptions -->

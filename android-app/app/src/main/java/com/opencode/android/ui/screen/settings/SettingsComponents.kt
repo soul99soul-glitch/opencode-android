@@ -478,6 +478,7 @@ internal data class McpRowDraft(
     val token: String = "",
     val hasSavedToken: Boolean = false,
     val source: String = McpConfigSource.APP,
+    val clearToken: Boolean = false,
 )
 
 @Composable
@@ -509,21 +510,48 @@ internal fun McpServerEditor(
         McpField(row.url, stringResource(R.string.mcp_field_url_placeholder), Modifier.fillMaxWidth()) { onChange(row.copy(url = it)) }
         BasicTextField(
             value = row.token,
-            onValueChange = { onChange(row.copy(token = it)) },
+            onValueChange = { onChange(row.copy(token = it, clearToken = false)) },
             singleLine = true,
             cursorBrush = SolidColor(c.accent),
             visualTransformation = PasswordVisualTransformation(),
             textStyle = OcType.mono.copy(color = c.ink2, fontSize = 12.sp),
             modifier = Modifier.fillMaxWidth(),
             decorationBox = { inner ->
-                if (row.token.isBlank()) {
-                    Text(
-                        if (row.hasSavedToken) stringResource(R.string.mcp_token_saved) else stringResource(R.string.mcp_token_placeholder),
-                        style = OcType.mono.copy(fontSize = 12.sp),
-                        color = c.ink4,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    if (row.token.isBlank()) {
+                        Text(
+                            when {
+                                row.clearToken -> stringResource(R.string.mcp_token_will_clear)
+                                row.hasSavedToken -> stringResource(R.string.mcp_token_saved)
+                                else -> stringResource(R.string.mcp_token_placeholder)
+                            },
+                            style = OcType.mono.copy(fontSize = 12.sp),
+                            color = c.ink4,
+                        )
+                    }
+                    Box(Modifier.weight(1f)) { inner() }
+                    // When a token is already saved and the field is empty, offer an in-place
+                    // clear: otherwise removing a saved token requires deleting the whole row.
+                    if (row.hasSavedToken && row.token.isBlank() && !row.clearToken) {
+                        Text(
+                            "✕",
+                            style = OcType.monoStrong.copy(fontSize = 13.sp),
+                            color = c.ink4,
+                            modifier = Modifier
+                                .pressable { onChange(row.copy(clearToken = true)) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    } else if (row.clearToken) {
+                        Text(
+                            stringResource(R.string.mcp_token_undo_clear),
+                            style = OcType.mono.copy(fontSize = 11.sp),
+                            color = c.accent,
+                            modifier = Modifier
+                                .pressable { onChange(row.copy(clearToken = false)) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                 }
-                inner()
             },
         )
     }

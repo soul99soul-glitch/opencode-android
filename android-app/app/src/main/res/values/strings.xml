@@ -267,6 +267,8 @@
     <string name="mcp_field_name">name</string>
     <string name="mcp_field_url_placeholder">https://mcp.example.com/sse</string>
     <string name="mcp_token_saved">token: saved (leave blank to keep)</string>
+    <string name="mcp_token_will_clear">token: will be cleared</string>
+    <string name="mcp_token_undo_clear">undo</string>
     <string name="mcp_token_placeholder">bearer token (optional)</string>
 
     <!-- Content descriptions -->

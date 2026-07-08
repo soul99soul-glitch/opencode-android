@@ -424,10 +424,16 @@ fun SettingsScreen(onBack: () -> Unit, onDisconnect: () -> Unit) {
             try {
                 val configs = rows.map { row ->
                     val name = row.name.trim()
-                    val hasToken = if (row.token.isNotBlank()) {
-                        prefs.setMcpToken(name, row.token)
-                    } else {
-                        row.hasSavedToken
+                    val hasToken = when {
+                        row.clearToken -> {
+                            // Explicitly drop a previously-saved token in place.
+                            prefs.setMcpToken(name, null)
+                            false
+                        }
+                        row.token.isNotBlank() -> {
+                            prefs.setMcpToken(name, row.token)
+                        }
+                        else -> row.hasSavedToken
                     }
                     McpServerConfig(
                         name = name,
