@@ -416,6 +416,27 @@ class ChatStateHolderTest {
         assertFalse(holder.messages.any { it.role == "assistant" })
     }
 
+    @Test
+    fun sendFailureThenAbortMarksPartialAssistantFailedAndClearsActive() {
+        // Mirrors the ChatScreen onFailure path: when a send fails after partial SSE output,
+        // onSendFailure() returns false (content already visible), and the caller then invokes
+        // onAbort() to mark the half-finished message Failed rather than silently retaining it.
+        val holder = holderWithStreamingText("partial answer")
+
+        assertFalse("onSendFailure should return false for content-bearing placeholder", holder.onSendFailure())
+
+        val assistant = holder.messages.last { it.role == "assistant" }
+        assertEquals(MessagePhase.Streaming, assistant.phase)
+
+        holder.onAbort()
+
+        val failed = holder.messages.last { it.role == "assistant" }
+        assertEquals(MessagePhase.Failed, failed.phase)
+        assertEquals("partial answer", failed.visibleParts.first { it.type == "text" }.text)
+        // The active slot was cleared: a subsequent send failure reports nothing to abort.
+        assertTrue("active slot should be cleared after abort", holder.onSendFailure())
+    }
+
     private fun holderWithStreamingText(text: String): ChatStateHolder {
         val holder = ChatStateHolder("s1")
         holder.onLocalSend(

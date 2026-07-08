@@ -611,11 +611,14 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                     // AcceptedAsync keeps isSending=true and lets SSE/polling drive completion.
                 }
                 .onFailure {
-                    if (sse.isTextEmpty() && chatState.onSendFailure()) {
-                        errorMsg = (it.message ?: "Unknown error").take(120)
-                        isSending = false
-                        resetStreamBuffers()
+                    errorMsg = (it.message ?: "Unknown error").take(120)
+                    isSending = false
+                    if (!chatState.onSendFailure()) {
+                        // Placeholder already has visible content: mark it Failed instead of
+                        // silently retaining a half-finished message.
+                        chatState.onAbort()
                     }
+                    resetStreamBuffers()
                 }
         }
     }
@@ -1692,14 +1695,18 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                                             }
                                         }
                                         .onFailure {
-                                            if (sse.isTextEmpty() && chatState.onSendFailure()) {
-                                                val msg = it.message ?: "Unknown error"
-                                                errorMsg = if (msg.contains("No suitable converter") || msg.contains("SerializationException"))
-                                                    context.getString(R.string.chat_unexpected_response)
-                                                else msg.take(120)
-                                                isSending = false
-                                                resetStreamBuffers()
+                                            val msg = it.message ?: "Unknown error"
+                                            errorMsg = if (msg.contains("No suitable converter") || msg.contains("SerializationException"))
+                                                context.getString(R.string.chat_unexpected_response)
+                                            else msg.take(120)
+                                            isSending = false
+                                            if (!chatState.onSendFailure()) {
+                                                // Placeholder already has visible content: mark it
+                                                // Failed instead of silently retaining a
+                                                // half-finished message.
+                                                chatState.onAbort()
                                             }
+                                            resetStreamBuffers()
                                         }
                                 }
                             },
