@@ -66,7 +66,7 @@ class RuntimeProcessManager(private val context: Context) {
             }
             RuntimeSupport.ensureInstalled(context).getOrThrow()
             if (process?.isAlive == true && runningPort == port && runningWorkspace == workspace.absolutePath) {
-                if (tryAdoptHealthyRuntime(port, serverPassword, workspace, resolved)) {
+                if (tryAdoptHealthyRuntime(port, serverPassword, workspace, resolved, providerConfig, providerApiKey)) {
                     return@runCatching
                 }
                 stopBlocking()
@@ -74,7 +74,7 @@ class RuntimeProcessManager(private val context: Context) {
             // ACTION_START must be idempotent across service recreation. The service can be
             // killed while the native runtime keeps serving; in that case `process` is null, but a
             // healthy authenticated localhost server is the instance we want to keep.
-            if (tryAdoptHealthyRuntime(port, serverPassword, workspace, resolved)) {
+            if (tryAdoptHealthyRuntime(port, serverPassword, workspace, resolved, providerConfig, providerApiKey)) {
                 return@runCatching
             }
             evictMismatchedRuntimeOnPort(port, serverPassword, workspace.absolutePath)
@@ -128,6 +128,7 @@ class RuntimeProcessManager(private val context: Context) {
             runningPort = port
             runningWorkspace = workspace.absolutePath
             RuntimeWorkspaceState.write(context, workspace.absolutePath)
+            RuntimeConfigFingerprint.write(context, RuntimeConfigFingerprint.compute(providerConfig, providerApiKey))
             bindSafBridgeObserver(resolved)
             readOutput(proc)
             waitUntilHealthy(proc, port, serverPassword)
@@ -390,9 +391,19 @@ class RuntimeProcessManager(private val context: Context) {
         serverPassword: String,
         workspace: File,
         resolved: ResolvedWorkspace,
+        providerConfig: RuntimeProviderConfig,
+        providerApiKey: String,
     ): Boolean {
         if (!isHealthy(port, serverPassword) || !isRuntimeOwnedByUs(port)) return false
         if (RuntimeWorkspaceState.read(context) != workspace.absolutePath) return false
+        // A healthy runtime serving the right workspace may still be running a *previous* provider
+        // config (e.g. the restart signal that should have re-spawned it was never delivered).
+        // Compare the config fingerprint we persisted at spawn time against the config now being
+        // requested; a missing file is treated as a mismatch — the cost is one clean restart after
+        // upgrade, in exchange for never silently serving stale config.
+        if (RuntimeConfigFingerprint.read(context) != RuntimeConfigFingerprint.compute(providerConfig, providerApiKey)) {
+            return false
+        }
         runningPort = port
         runningWorkspace = workspace.absolutePath
         bindSafBridgeObserver(resolved)
