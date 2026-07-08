@@ -124,13 +124,17 @@ class RuntimeProcessManager(private val context: Context) {
 
             val proc = pb.start()
             process = proc
+            // Start draining stdout BEFORE any fallible state write. RuntimeWorkspaceState.write
+            // (tmp+rename) and the fingerprint write can throw IOException; if they did before the
+            // output reader started, the child process would be killed with its stdout unread and
+            // the failure cause lost. Draining first guarantees the log is captured regardless.
+            readOutput(proc)
             processGroupId = command.pidFile?.let { readPidFile(it) }
             runningPort = port
             runningWorkspace = workspace.absolutePath
             RuntimeWorkspaceState.write(context, workspace.absolutePath)
             RuntimeConfigFingerprint.write(context, RuntimeConfigFingerprint.compute(providerConfig, providerApiKey))
             bindSafBridgeObserver(resolved)
-            readOutput(proc)
             waitUntilHealthy(proc, port, serverPassword)
         }
     }
