@@ -126,19 +126,23 @@ fun SettingsScreen(onBack: () -> Unit, onDisconnect: () -> Unit) {
     var localTreeUriDraft by remember(localProfile.workspaceTreeUri) {
         mutableStateOf(localProfile.workspaceTreeUri)
     }
-    val pickExternalFolder = rememberSafFolderPicker { selection ->
-        localWorkspaceDraft = sanitizeLocalWorkspaceName(selection.displayName)
-        localTreeUriDraft = selection.treeUri
-        scope.launch {
-            prefs.saveLocalProfile(
-                localProfile.copy(
-                    workspacePath = sanitizeLocalWorkspaceName(selection.displayName),
-                    workspaceTreeUri = selection.treeUri,
-                ),
-            )
-            localStatus = context.getString(R.string.status_linked_external_folder)
-        }
-    }
+    var workspaceError by remember { mutableStateOf<String?>(null) }
+    val pickExternalFolder = rememberSafFolderPicker(
+        onSelected = { selection ->
+            localWorkspaceDraft = sanitizeLocalWorkspaceName(selection.displayName)
+            localTreeUriDraft = selection.treeUri
+            scope.launch {
+                prefs.saveLocalProfile(
+                    localProfile.copy(
+                        workspacePath = sanitizeLocalWorkspaceName(selection.displayName),
+                        workspaceTreeUri = selection.treeUri,
+                    ),
+                )
+                localStatus = context.getString(R.string.status_linked_external_folder)
+            }
+        },
+        onError = { workspaceError = context.getString(R.string.error_folder_permission_failed) },
+    )
     val currentLocalWorkspaceProfile = remember(localWorkspaceDraft, localTreeUriDraft) {
         if (localTreeUriDraft.isBlank()) {
             appLocalWorkspaceProfile(localWorkspaceDraft, lastUsedAt = 0)
@@ -171,7 +175,6 @@ fun SettingsScreen(onBack: () -> Unit, onDisconnect: () -> Unit) {
     var expandedProviderId by remember { mutableStateOf<String?>(null) }
     var workspaces by remember { mutableStateOf<List<WorkspaceOption>>(emptyList()) }
     var isLoadingWorkspaces by remember { mutableStateOf(false) }
-    var workspaceError by remember { mutableStateOf<String?>(null) }
     val pinnedWorkspaces by prefs.pinnedWorkspaces.collectAsState(initial = emptySet())
     val localProviderProfile by prefs.localProviderProfile.collectAsState(initial = LocalProviderProfile())
     val initialProviderPreset = remember(localProviderProfile) { LocalProviderPresets.bestMatch(localProviderProfile) }

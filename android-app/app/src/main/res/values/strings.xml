@@ -126,6 +126,7 @@
     <string name="setup_error_local_failed">Local runtime failed to start</string>
     <string name="setup_error_connection_failed">Connection failed: %s</string>
     <string name="setup_error_load_workspaces">Failed to load workspaces</string>
+    <string name="error_folder_permission_failed">Could not keep access to that folder. Please pick it again.</string>
     <string name="setup_workspace_external">External: %s</string>
     <string name="setup_workspace_internal">Internal: %s</string>
 

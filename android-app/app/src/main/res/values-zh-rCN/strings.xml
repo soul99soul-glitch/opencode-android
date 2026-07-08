@@ -126,6 +126,7 @@
     <string name="setup_error_local_failed">本地 Runtime 启动失败</string>
     <string name="setup_error_connection_failed">连接失败：%s</string>
     <string name="setup_error_load_workspaces">加载工作区失败</string>
+    <string name="error_folder_permission_failed">无法保留对该文件夹的访问权限，请重新选择。</string>
     <string name="setup_workspace_external">外部：%s</string>
     <string name="setup_workspace_internal">内置：%s</string>
 

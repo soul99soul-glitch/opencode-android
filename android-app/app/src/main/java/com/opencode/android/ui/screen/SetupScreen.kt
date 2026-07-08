@@ -73,10 +73,13 @@ fun SetupScreen(onComplete: () -> Unit) {
     var localTreeUriDraft by remember(localProfile.workspaceTreeUri) {
         mutableStateOf(localProfile.workspaceTreeUri)
     }
-    val pickExternalFolder = rememberSafFolderPicker { selection ->
-        localWorkspaceDraft = sanitizeLocalWorkspaceName(selection.displayName)
-        localTreeUriDraft = selection.treeUri
-    }
+    val pickExternalFolder = rememberSafFolderPicker(
+        onSelected = { selection ->
+            localWorkspaceDraft = sanitizeLocalWorkspaceName(selection.displayName)
+            localTreeUriDraft = selection.treeUri
+        },
+        onError = { workspaceError = context.getString(R.string.error_folder_permission_failed) },
+    )
     val currentLocalWorkspaceProfile = remember(localWorkspaceDraft, localTreeUriDraft) {
         if (localTreeUriDraft.isBlank()) {
             appLocalWorkspaceProfile(localWorkspaceDraft, lastUsedAt = 0)
