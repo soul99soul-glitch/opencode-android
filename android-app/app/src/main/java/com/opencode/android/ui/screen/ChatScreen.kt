@@ -324,6 +324,12 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
     val messages = chatState.messages
     var isLoading by remember { mutableStateOf(true) }
     var isSending by remember { mutableStateOf(false) }
+    // Counts concurrent sendPrompt POSTs that have not yet returned. The single isSending
+    // boolean alone can't distinguish which turn a session.status:idle event belongs to: an
+    // idle event replayed from a first send can clear isSending while a second send (e.g. an
+    // answer to an agent question) is still in flight. Completion paths that are driven by
+    // SSE/polling (session.status idle, polling watchdog) only clear isSending when this is 0.
+    var inFlightSends by remember { mutableIntStateOf(0) }
     var inputText by remember { mutableStateOf(TextFieldValue("")) }
     val rawText = inputText.text
     // Thread-safe SSE accumulator: the IO-thread SSE reader and the main-thread 100ms
@@ -575,51 +581,58 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
         )
 
         scope.launch {
-            suspend fun sendOnce(): Result<PromptSendResult> {
-                val endpoint = prefs.activeEndpoint.first()
-                val api = OpenCodeApi(endpoint)
-                return try {
-                    api.sendPrompt(
-                        sessionId = sessionId,
-                        parts = parts,
-                        agent = sendAgent,
-                        model = modelForSend(endpoint),
-                        allowAsyncLocalClose = endpoint.mode == ConnectionMode.LOCAL_BUNDLED,
-                    )
-                } finally {
-                    api.close()
+            inFlightSends++
+            try {
+                suspend fun sendOnce(): Result<PromptSendResult> {
+                    val endpoint = prefs.activeEndpoint.first()
+                    val api = OpenCodeApi(endpoint)
+                    return try {
+                        api.sendPrompt(
+                            sessionId = sessionId,
+                            parts = parts,
+                            agent = sendAgent,
+                            model = modelForSend(endpoint),
+                            allowAsyncLocalClose = endpoint.mode == ConnectionMode.LOCAL_BUNDLED,
+                        )
+                    } finally {
+                        api.close()
+                    }
                 }
-            }
 
-            var result = sendOnce()
-            if (result.isFailure && restartLocalRuntimeForRetry(result.exceptionOrNull())) {
-                result = sendOnce()
-            }
-            result
-                .onSuccess { sendResult ->
-                    if (sendResult is PromptSendResult.Completed) {
-                        sendResult.message.info.let { info ->
-                            if (info.providerID != null && info.modelID != null) {
-                                selectedModel = ModelRef(info.providerID, info.modelID)
+                var result = sendOnce()
+                if (result.isFailure && restartLocalRuntimeForRetry(result.exceptionOrNull())) {
+                    result = sendOnce()
+                }
+                result
+                    .onSuccess { sendResult ->
+                        if (sendResult is PromptSendResult.Completed) {
+                            sendResult.message.info.let { info ->
+                                if (info.providerID != null && info.modelID != null) {
+                                    selectedModel = ModelRef(info.providerID, info.modelID)
+                                }
                             }
+                            // Server finished synchronously; no SSE completion will follow.
+                            isSending = false
+                            chatState.onCompleted()
+                            scope.launch { syncServerMessagesAfterIdle() }
                         }
-                        // Server finished synchronously; no SSE completion will follow.
+                        // AcceptedAsync keeps isSending=true and lets SSE/polling drive completion.
+                        // Either way the POST has returned, so this in-flight send is no longer
+                        // outstanding; the finally below decrements inFlightSends.
+                    }
+                    .onFailure {
+                        errorMsg = (it.message ?: "Unknown error").take(120)
                         isSending = false
-                        chatState.onCompleted()
-                        scope.launch { syncServerMessagesAfterIdle() }
+                        if (!chatState.onSendFailure()) {
+                            // Placeholder already has visible content: mark it Failed instead of
+                            // silently retaining a half-finished message.
+                            chatState.onAbort()
+                        }
+                        resetStreamBuffers()
                     }
-                    // AcceptedAsync keeps isSending=true and lets SSE/polling drive completion.
-                }
-                .onFailure {
-                    errorMsg = (it.message ?: "Unknown error").take(120)
-                    isSending = false
-                    if (!chatState.onSendFailure()) {
-                        // Placeholder already has visible content: mark it Failed instead of
-                        // silently retaining a half-finished message.
-                        chatState.onAbort()
-                    }
-                    resetStreamBuffers()
-                }
+            } finally {
+                inFlightSends--
+            }
         }
     }
 
@@ -862,11 +875,21 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                         val status = props?.get("status")?.jsonObject?.get("type")?.jsonPrimitive?.content
                         markAgentActivity()
                         if (status == "idle" || status == "completed") {
-                            isSending = false
-                            sse.takeTextIfChanged()?.let { chatState.onStreamDeltaFlush(it) }
-                            sse.takeReasoningIfChanged()?.let { chatState.onReasoningDeltaFlush(it) }
-                            chatState.onCompleted()
-                            scope.launch { syncServerMessagesAfterIdle() }
+                            // A stale idle event (replayed from an earlier send) must not end a
+                            // still-running send such as an answer to an agent question. Only
+                            // treat the turn as done when no sendPrompt POST is outstanding.
+                            if (inFlightSends == 0) {
+                                isSending = false
+                                sse.takeTextIfChanged()?.let { chatState.onStreamDeltaFlush(it) }
+                                sse.takeReasoningIfChanged()?.let { chatState.onReasoningDeltaFlush(it) }
+                                chatState.onCompleted()
+                                scope.launch { syncServerMessagesAfterIdle() }
+                            } else {
+                                android.util.Log.d(
+                                    "ChatScreen",
+                                    "Ignoring session.status=$status: $inFlightSends send(s) still in flight",
+                                )
+                            }
                         }
                     }
                 }
@@ -912,23 +935,34 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
             } catch (_: Exception) {}
             // No change for 20s while sending → assume server is idle
             if (System.currentTimeMillis() - lastChangeAt > 20_000 && isSending) {
-                val hadNoOutput = sse.isEmpty()
-                val awaitingQuestion = messages.lastOrNull { it.role == "assistant" }?.let { msg ->
-                    (msg.visibleParts + msg.deferredParts).any { it.isQuestionLike() }
-                } == true
-                isSending = false
-                if (!awaitingQuestion && prefs.connectionMode.first() == ConnectionMode.LOCAL_BUNDLED) {
-                    val api = OpenCodeApi(prefs.activeEndpoint.first())
-                    try {
-                        withTimeoutOrNull(3_000) { api.abort(sessionId) }
-                    } finally {
-                        api.close()
+                // Same guard as the session.status idle path: don't let the watchdog end a send
+                // that is still mid-POST (e.g. an agent-question answer). lastChangeAt resets on
+                // any server activity, so a genuinely in-flight send keeps this watchdog alive
+                // only if the server itself has gone silent.
+                if (inFlightSends != 0) {
+                    android.util.Log.d(
+                        "ChatScreen",
+                        "Watchdog saw 20s idle but $inFlightSends send(s) still in flight; not ending send",
+                    )
+                } else {
+                    val hadNoOutput = sse.isEmpty()
+                    val awaitingQuestion = messages.lastOrNull { it.role == "assistant" }?.let { msg ->
+                        (msg.visibleParts + msg.deferredParts).any { it.isQuestionLike() }
+                    } == true
+                    isSending = false
+                    if (!awaitingQuestion && prefs.connectionMode.first() == ConnectionMode.LOCAL_BUNDLED) {
+                        val api = OpenCodeApi(prefs.activeEndpoint.first())
+                        try {
+                            withTimeoutOrNull(3_000) { api.abort(sessionId) }
+                        } finally {
+                            api.close()
+                        }
                     }
-                }
-                if (hadNoOutput && !awaitingQuestion) chatState.onAbort() else chatState.onCompleted()
-                scope.launch { syncServerMessagesAfterIdle() }
-                if (hadNoOutput && !awaitingQuestion) {
-                    errorMsg = context.getString(R.string.chat_no_response)
+                    if (hadNoOutput && !awaitingQuestion) chatState.onAbort() else chatState.onCompleted()
+                    scope.launch { syncServerMessagesAfterIdle() }
+                    if (hadNoOutput && !awaitingQuestion) {
+                        errorMsg = context.getString(R.string.chat_no_response)
+                    }
                 }
             }
         }
@@ -1643,71 +1677,79 @@ fun ChatScreen(sessionId: String, sessionTitle: String?, onBack: () -> Unit, onS
                                     userParts = msgParts,
                                 )
                                 scope.launch {
-                                    suspend fun sendOnce(): Result<PromptSendResult> {
-                                        val endpoint = prefs.activeEndpoint.first()
-                                        val api = OpenCodeApi(endpoint)
-                                        return try {
-                                            if (endpoint.mode == ConnectionMode.LOCAL_BUNDLED) {
-                                                api.getMessages(sessionId)
-                                                    .getOrNull()
-                                                    ?.takeIf(::shouldAbortBeforeNextPrompt)
-                                                    ?.let { withTimeoutOrNull(3_000) { api.abort(sessionId) } }
-                                            }
-                                            api.sendPrompt(
-                                                sessionId = sessionId,
-                                                parts = parts,
-                                                agent = sendAgent,
-                                                model = modelForSend(endpoint),
-                                                allowAsyncLocalClose = endpoint.mode == ConnectionMode.LOCAL_BUNDLED,
-                                            )
-                                        } finally {
-                                            api.close()
-                                        }
-                                    }
-
-                                    var result = sendOnce()
-                                    if (result.isFailure && restartLocalRuntimeForRetry(result.exceptionOrNull())) {
-                                        result = sendOnce()
-                                    }
-
-                                    result
-                                        .onSuccess { sendResult ->
-                                            if (sendResult is PromptSendResult.Completed) {
-                                                val msg = sendResult.message
-                                                // Update selected model from response
-                                                msg.info.let { info ->
-                                                    if (info.providerID != null && info.modelID != null) {
-                                                        selectedModel = ModelRef(info.providerID, info.modelID)
-                                                    }
+                                    inFlightSends++
+                                    try {
+                                        suspend fun sendOnce(): Result<PromptSendResult> {
+                                            val endpoint = prefs.activeEndpoint.first()
+                                            val api = OpenCodeApi(endpoint)
+                                            return try {
+                                                if (endpoint.mode == ConnectionMode.LOCAL_BUNDLED) {
+                                                    api.getMessages(sessionId)
+                                                        .getOrNull()
+                                                        ?.takeIf(::shouldAbortBeforeNextPrompt)
+                                                        ?.let { withTimeoutOrNull(3_000) { api.abort(sessionId) } }
                                                 }
-                                                // Refresh title if still placeholder
-                                                if (displayTitle == context.getString(R.string.chat_new_session)) {
-                                                    val api = OpenCodeApi(prefs.activeEndpoint.first())
-                                                    try {
-                                                        api.getSession(sessionId).onSuccess { s ->
-                                                            val t = s.title.substringBefore(" - ").ifBlank { s.slug }
-                                                            if (t.isNotBlank() && t != "new session") displayTitle = t
+                                                api.sendPrompt(
+                                                    sessionId = sessionId,
+                                                    parts = parts,
+                                                    agent = sendAgent,
+                                                    model = modelForSend(endpoint),
+                                                    allowAsyncLocalClose = endpoint.mode == ConnectionMode.LOCAL_BUNDLED,
+                                                )
+                                            } finally {
+                                                api.close()
+                                            }
+                                        }
+
+                                        var result = sendOnce()
+                                        if (result.isFailure && restartLocalRuntimeForRetry(result.exceptionOrNull())) {
+                                            result = sendOnce()
+                                        }
+
+                                        result
+                                            .onSuccess { sendResult ->
+                                                if (sendResult is PromptSendResult.Completed) {
+                                                    val msg = sendResult.message
+                                                    // Update selected model from response
+                                                    msg.info.let { info ->
+                                                        if (info.providerID != null && info.modelID != null) {
+                                                            selectedModel = ModelRef(info.providerID, info.modelID)
                                                         }
-                                                    } finally {
-                                                        api.close()
+                                                    }
+                                                    // Refresh title if still placeholder
+                                                    if (displayTitle == context.getString(R.string.chat_new_session)) {
+                                                        val api = OpenCodeApi(prefs.activeEndpoint.first())
+                                                        try {
+                                                            api.getSession(sessionId).onSuccess { s ->
+                                                                val t = s.title.substringBefore(" - ").ifBlank { s.slug }
+                                                                if (t.isNotBlank() && t != "new session") displayTitle = t
+                                                            }
+                                                        } finally {
+                                                            api.close()
+                                                        }
                                                     }
                                                 }
+                                                // POST has returned (Completed synchronously, or
+                                                // AcceptedAsync now driven by SSE/polling); the
+                                                // finally below decrements inFlightSends.
                                             }
-                                        }
-                                        .onFailure {
-                                            val msg = it.message ?: "Unknown error"
-                                            errorMsg = if (msg.contains("No suitable converter") || msg.contains("SerializationException"))
-                                                context.getString(R.string.chat_unexpected_response)
-                                            else msg.take(120)
-                                            isSending = false
-                                            if (!chatState.onSendFailure()) {
-                                                // Placeholder already has visible content: mark it
-                                                // Failed instead of silently retaining a
-                                                // half-finished message.
-                                                chatState.onAbort()
+                                            .onFailure {
+                                                val msg = it.message ?: "Unknown error"
+                                                errorMsg = if (msg.contains("No suitable converter") || msg.contains("SerializationException"))
+                                                    context.getString(R.string.chat_unexpected_response)
+                                                else msg.take(120)
+                                                isSending = false
+                                                if (!chatState.onSendFailure()) {
+                                                    // Placeholder already has visible content: mark it
+                                                    // Failed instead of silently retaining a
+                                                    // half-finished message.
+                                                    chatState.onAbort()
+                                                }
+                                                resetStreamBuffers()
                                             }
-                                            resetStreamBuffers()
-                                        }
+                                    } finally {
+                                        inFlightSends--
+                                    }
                                 }
                             },
                         contentAlignment = Alignment.Center,
