@@ -155,7 +155,11 @@ object SafTreeSync {
             val name = local.name
             try {
                 if (local.isDirectory) {
-                    val remoteChild = remoteDir.findFile(name) ?: remoteDir.createDirectory(name) ?: return@forEach
+                    val remoteChild = remoteDir.findFile(name) ?: remoteDir.createDirectory(name)
+                    if (remoteChild == null) {
+                        Log.w(TAG, "Failed to create remote dir $name; skipping subtree")
+                        return@forEach
+                    }
                     uploadChildren(context, local, remoteChild)
                 } else {
                     val remoteChild = remoteDir.findFile(name)
