@@ -43,7 +43,11 @@ object RuntimeConfigWriter {
         val output = generatedConfigFile(filesDir)
         output.parentFile?.mkdirs()
         if (!config.enabled) {
-            if (output.exists()) output.delete()
+            if (output.exists() && !output.delete()) {
+                // Fallback: if unlink fails, blank the contents so a stale provider block
+                // cannot survive and keep feeding the runtime old config.
+                output.writeText("{}")
+            }
             return@runCatching output
         }
         val effectiveBaseUrl = config.activeBaseUrl.trim().ifBlank { config.baseUrl.trim() }
