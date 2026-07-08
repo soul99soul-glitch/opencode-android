@@ -40,12 +40,16 @@ object SafTreeSync {
 
         remoteChildren.forEach { child ->
             val name = child.name ?: return@forEach
-            if (child.isDirectory) {
-                val subDir = File(targetDir, name)
-                subDir.mkdirs()
-                copyChildren(context, child, subDir)
-            } else {
-                copyFile(context, child, File(targetDir, name))
+            try {
+                if (child.isDirectory) {
+                    val subDir = File(targetDir, name)
+                    subDir.mkdirs()
+                    copyChildren(context, child, subDir)
+                } else {
+                    copyFile(context, child, File(targetDir, name))
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to sync down $name; continuing with siblings", e)
             }
         }
     }
@@ -83,14 +87,16 @@ object SafTreeSync {
     private fun hashRemote(context: Context, doc: DocumentFile): String? =
         runCatching {
             val md = java.security.MessageDigest.getInstance("SHA-256")
-            context.contentResolver.openInputStream(doc.uri)?.use { input ->
+            val input = context.contentResolver.openInputStream(doc.uri)
+                ?: throw java.io.IOException("cannot open input stream for ${doc.uri}")
+            input.use { src ->
                 val buf = ByteArray(HASH_BUF)
                 while (true) {
-                    val n = input.read(buf)
+                    val n = src.read(buf)
                     if (n <= 0) break
                     md.update(buf, 0, n)
                 }
-            } ?: return@runCatching null
+            }
             toHex(md.digest())
         }.getOrNull()
 
@@ -126,8 +132,10 @@ object SafTreeSync {
                 return
             }
         }
-        context.contentResolver.openInputStream(source.uri)?.use { input ->
-            target.outputStream().use { output -> input.copyTo(output) }
+        val input = context.contentResolver.openInputStream(source.uri)
+            ?: throw java.io.IOException("cannot open input stream for ${source.uri}")
+        input.use { src ->
+            target.outputStream().use { output -> src.copyTo(output) }
         }
         val sourceModified = source.lastModified()
         if (sourceModified > 0L) {
