@@ -109,24 +109,30 @@ class OpenCodeService : LifecycleService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (::processManager.isInitialized) {
+            // OEM task-removal can reap the process shortly after this returns; give the
+            // background cleanup a bounded chance to finish (SAF flush) within ANR budget.
             runLifecycleCleanup("task-removed") { processManager.flushSafBridgeBestEffortNow() }
+                .join(4_000)
         }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         if (::processManager.isInitialized) {
+            // OEM force-stops (ColorOS/MIUI) trigger onDestroy directly; a fire-and-forget daemon
+            // thread can be cut short. Block the main thread up to 4s so cleanup (SAF flush +
+            // process-group termination) has a real chance to complete, staying within ANR budget.
             runLifecycleCleanup("destroy") { processManager.stopBestEffortNow() }
+                .join(4_000)
         }
         releaseWakeLock()
         super.onDestroy()
     }
 
-    private fun runLifecycleCleanup(name: String, cleanup: () -> Unit) {
+    private fun runLifecycleCleanup(name: String, cleanup: () -> Unit): Thread =
         thread(start = true, isDaemon = true, name = "opencode-service-cleanup-$name") {
             runCatching { cleanup() }
         }
-    }
 
     // MCP servers + plugins are managed as lists in app preferences (tokens in the secure store),
     // so they are read here at start time and merged onto the intent-derived provider config.
